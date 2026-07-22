@@ -78,7 +78,8 @@ public final class Filters {
 				new RecordsFilter(), //
 				new ExhaustiveSwitchFilter(), //
 				new RecordPatternFilter(), //
-				new AnnotationGeneratedFilter());
+				new AnnotationGeneratedFilter(), //
+				new NeverExecutedFilter());
 	}
 
 	private static IFilter allNonKotlinFilters() {
