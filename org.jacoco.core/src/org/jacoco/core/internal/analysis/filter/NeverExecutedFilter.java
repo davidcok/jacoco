@@ -12,6 +12,9 @@
  *******************************************************************************/
 package org.jacoco.core.internal.analysis.filter;
 
+import java.util.ArrayList;
+import java.util.List;
+
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.JumpInsnNode;
@@ -32,10 +35,12 @@ import org.objectweb.asm.tree.MethodNode;
  * <li><b>Dead-code suppression:</b> ignores the {@code jacocoNeverExecuted}
  * call and all subsequent instructions up to the end of the enclosing
  * block.</li>
- * <li><b>Branch suppression:</b> if the dead block is the fall-through of an
- * immediately preceding conditional jump, reduces that jump's branch count by
- * one so the unreachable branch is not penalized in branch-coverage
- * metrics.</li>
+ * <li><b>Branch suppression:</b> finds all conditional branches whose jump or
+ * fall-through path leads into the dead block and replaces each with a single
+ * replacement branch tracking the live exit path. This handles simple
+ * fall-through ({@code if (bad) { dead; }}), else patterns ({@code if (ok) {
+ * live; } else { dead; }}), and compound conditions with {@code &&} or
+ * {@code ||} in either position.</li>
  * </ol>
  *
  * <p>
@@ -47,12 +52,6 @@ import org.objectweb.asm.tree.MethodNode;
  * 	jacocoNeverExecuted(); // suppresses dead code from here onward
  * }
  * </pre>
- *
- * <p>
- * Note: branch suppression (item 3) applies only when the dead block is the
- * fall-through of the immediately preceding conditional jump. Else-branch
- * patterns (where a {@code GOTO} precedes the dead block in the backward scan)
- * are not suppressed.
  */
 final class NeverExecutedFilter implements IFilter {
 
@@ -75,7 +74,7 @@ final class NeverExecutedFilter implements IFilter {
 		// (2) and (3): find marker calls within other methods
 		for (final AbstractInsnNode i : methodNode.instructions) {
 			if (isMarkerCall(i)) {
-				applyFilter(i, output);
+				applyFilter(i, methodNode, output);
 			}
 		}
 	}
@@ -89,62 +88,40 @@ final class NeverExecutedFilter implements IFilter {
 	}
 
 	private static void applyFilter(final AbstractInsnNode marker,
-			final IFilterOutput output) {
-		final AbstractInsnNode branch = findPrecedingBranch(marker);
+			final MethodNode methodNode, final IFilterOutput output) {
+		// Phase 1: scan backward to locate block boundaries.
+		// Collects all labels seen going backward (from innermost outward).
+		// ASM inserts line-number labels between real bytecode instructions,
+		// so multiple labels may appear before the real block-start label.
+		// Stops at the first conditional branch, GOTO, or terminal.
+		final List<AbstractInsnNode> candidateLabels = new ArrayList<AbstractInsnNode>();
+		AbstractInsnNode blockEndLabel = null;
+		AbstractInsnNode backwardConditional = null;
 
-		final AbstractInsnNode blockEnd;
-		if (branch != null) {
-			// (3) suppress the dead branch
-			final Replacements replacements = new Replacements();
-			replacements.add(((JumpInsnNode) branch).label, branch, 1);
-			output.replaceBranches(branch, replacements);
-			// (2) ignore from marker to block-ending label (exclusive)
-			blockEnd = findBlockEnd(marker, ((JumpInsnNode) branch).label);
-		} else {
-			// no preceding branch: dead block ends at a terminal opcode
-			blockEnd = findTerminal(marker);
-		}
-
-		if (blockEnd != null) {
-			output.ignore(marker, blockEnd);
-		}
-	}
-
-	/**
-	 * Walks backward from {@code from} to find the nearest preceding
-	 * conditional branch. Returns {@code null} if a {@code GOTO} or terminal
-	 * opcode is encountered first (indicating the dead block is not a simple
-	 * fall-through of an if-statement).
-	 */
-	private static AbstractInsnNode findPrecedingBranch(
-			final AbstractInsnNode from) {
-		AbstractInsnNode i = from.getPrevious();
-		while (i != null) {
-			final int type = i.getType();
-			if (type == AbstractInsnNode.FRAME || type == AbstractInsnNode.LABEL
+		AbstractInsnNode scan = marker.getPrevious();
+		while (scan != null) {
+			final int type = scan.getType();
+			if (type == AbstractInsnNode.FRAME
 					|| type == AbstractInsnNode.LINE) {
-				i = i.getPrevious();
+				scan = scan.getPrevious();
 				continue;
 			}
-			switch (i.getOpcode()) {
-			case Opcodes.IFEQ:
-			case Opcodes.IFNE:
-			case Opcodes.IFLT:
-			case Opcodes.IFGE:
-			case Opcodes.IFGT:
-			case Opcodes.IFLE:
-			case Opcodes.IF_ICMPEQ:
-			case Opcodes.IF_ICMPNE:
-			case Opcodes.IF_ICMPLT:
-			case Opcodes.IF_ICMPGE:
-			case Opcodes.IF_ICMPGT:
-			case Opcodes.IF_ICMPLE:
-			case Opcodes.IF_ACMPEQ:
-			case Opcodes.IF_ACMPNE:
-			case Opcodes.IFNULL:
-			case Opcodes.IFNONNULL:
-				return i;
-			case Opcodes.GOTO:
+			if (type == AbstractInsnNode.LABEL) {
+				candidateLabels.add(scan);
+				scan = scan.getPrevious();
+				continue;
+			}
+			final int op = scan.getOpcode();
+			if (isConditionalBranch(op)) {
+				backwardConditional = scan;
+				blockEndLabel = ((JumpInsnNode) scan).label;
+				break;
+			}
+			if (op == Opcodes.GOTO) {
+				blockEndLabel = ((JumpInsnNode) scan).label;
+				break;
+			}
+			switch (op) {
 			case Opcodes.RETURN:
 			case Opcodes.IRETURN:
 			case Opcodes.LRETURN:
@@ -152,20 +129,123 @@ final class NeverExecutedFilter implements IFilter {
 			case Opcodes.DRETURN:
 			case Opcodes.ARETURN:
 			case Opcodes.ATHROW:
-				return null;
+				scan = null;
+				break;
 			default:
-				i = i.getPrevious();
+				scan = scan.getPrevious();
+				break;
 			}
+		}
+
+		// Phase 2: collect all conditional branches controlling entry to the
+		// dead block. Try each candidate label from innermost outward; the
+		// first one that is actually targeted by a branch (or whose predecessor
+		// is a conditional) is the real dead-block-start label.
+		final List<BranchInfo> branchInfos = new ArrayList<BranchInfo>();
+
+		for (final AbstractInsnNode candidateLabel : candidateLabels) {
+			// Label scan: branches that JUMP into the dead block have
+			// .label == candidateLabel; their dead branch is branch 1 (jump).
+			for (final AbstractInsnNode c : methodNode.instructions) {
+				if (isConditionalBranch(c.getOpcode())
+						&& ((JumpInsnNode) c).label == candidateLabel) {
+					branchInfos.add(new BranchInfo(c, 1));
+				}
+			}
+			// Predecessor scan: the branch whose FALL-THROUGH reaches
+			// candidateLabel has its dead branch as branch 0 (fall-through).
+			final AbstractInsnNode pred = realPredecessor(candidateLabel);
+			if (pred != null && isConditionalBranch(pred.getOpcode())
+					&& !containsBranch(branchInfos, pred)) {
+				branchInfos.add(new BranchInfo(pred, 0));
+			}
+			if (!branchInfos.isEmpty()) {
+				break;
+			}
+		}
+		// Fallback: if no label led to real branches (all were spurious
+		// line-number labels with no branches), and we found a backward
+		// conditional, treat it as a simple fall-through into the dead block.
+		if (branchInfos.isEmpty() && backwardConditional != null) {
+			branchInfos.add(new BranchInfo(backwardConditional, 0));
+		}
+
+		// Phase 3: apply branch replacements. Each dead branch is replaced by
+		// a single replacement branch tracking the live exit path.
+		if (blockEndLabel != null) {
+			for (final BranchInfo info : branchInfos) {
+				final Replacements replacements = new Replacements();
+				replacements.add(blockEndLabel, info.branch,
+						1 - info.deadBranchIndex);
+				output.replaceBranches(info.branch, replacements);
+			}
+		}
+
+		// Phase 4: ignore dead code from the marker to the end of the block.
+		final AbstractInsnNode blockEnd = (blockEndLabel != null)
+				? findBlockEnd(marker, blockEndLabel)
+				: findTerminal(marker);
+		if (blockEnd != null) {
+			output.ignore(marker, blockEnd);
+		}
+	}
+
+	private static boolean isConditionalBranch(final int opcode) {
+		switch (opcode) {
+		case Opcodes.IFEQ:
+		case Opcodes.IFNE:
+		case Opcodes.IFLT:
+		case Opcodes.IFGE:
+		case Opcodes.IFGT:
+		case Opcodes.IFLE:
+		case Opcodes.IF_ICMPEQ:
+		case Opcodes.IF_ICMPNE:
+		case Opcodes.IF_ICMPLT:
+		case Opcodes.IF_ICMPGE:
+		case Opcodes.IF_ICMPGT:
+		case Opcodes.IF_ICMPLE:
+		case Opcodes.IF_ACMPEQ:
+		case Opcodes.IF_ACMPNE:
+		case Opcodes.IFNULL:
+		case Opcodes.IFNONNULL:
+			return true;
+		default:
+			return false;
+		}
+	}
+
+	/**
+	 * Returns the first non-pseudo instruction strictly before {@code node},
+	 * skipping FRAME, LABEL, and LINE nodes.
+	 */
+	private static AbstractInsnNode realPredecessor(
+			final AbstractInsnNode node) {
+		AbstractInsnNode i = node.getPrevious();
+		while (i != null) {
+			final int type = i.getType();
+			if (type != AbstractInsnNode.FRAME && type != AbstractInsnNode.LABEL
+					&& type != AbstractInsnNode.LINE) {
+				return i;
+			}
+			i = i.getPrevious();
 		}
 		return null;
 	}
 
+	private static boolean containsBranch(final List<BranchInfo> infos,
+			final AbstractInsnNode branch) {
+		for (final BranchInfo info : infos) {
+			if (info.branch == branch) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	/**
 	 * Walks forward from {@code marker} to find the last instruction of the
-	 * dead block. Stops at {@code blockEndLabel} (the jump target of the
-	 * preceding branch, marking the start of live code) or at a terminal
-	 * opcode, whichever comes first. Returns the last real instruction at or
-	 * before that boundary.
+	 * dead block. Stops just before {@code blockEndLabel} or at a terminal
+	 * opcode, whichever comes first.
 	 */
 	private static AbstractInsnNode findBlockEnd(final AbstractInsnNode marker,
 			final AbstractInsnNode blockEndLabel) {
@@ -216,6 +296,17 @@ final class NeverExecutedFilter implements IFilter {
 			i = i.getNext();
 		}
 		return null;
+	}
+
+	private static final class BranchInfo {
+		final AbstractInsnNode branch;
+		/** 0 = fall-through into dead block; 1 = jump into dead block. */
+		final int deadBranchIndex;
+
+		BranchInfo(final AbstractInsnNode branch, final int deadBranchIndex) {
+			this.branch = branch;
+			this.deadBranchIndex = deadBranchIndex;
+		}
 	}
 
 }

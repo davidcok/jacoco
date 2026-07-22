@@ -13,6 +13,9 @@
 package org.jacoco.core.internal.analysis.filter;
 
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 import org.jacoco.core.internal.instr.InstrSupport;
 import org.junit.Test;
@@ -217,9 +220,10 @@ public class NeverExecutedFilterTest extends FilterTestBase {
 	}
 
 	/**
-	 * A GOTO between the branch and the dead block (else-branch pattern) stops
-	 * the backward scan. Only dead-code suppression applies; the branch is not
-	 * replaced.
+	 * Else-branch pattern: the dead block is the else block and the live block
+	 * is the then block. The GOTO at the end of the then block is transparent
+	 * to the backward scan; the filter locates the IFEQ and suppresses its jump
+	 * branch (branch 1):
 	 *
 	 * <pre>
 	 * if (good) {
@@ -231,13 +235,14 @@ public class NeverExecutedFilterTest extends FilterTestBase {
 	 * </pre>
 	 */
 	@Test
-	public void should_not_suppress_branch_when_goto_intervenes() {
+	public void should_suppress_branch_in_else_pattern() {
 		final MethodNode m = new MethodNode(InstrSupport.ASM_API_VERSION, 0,
 				"example", "(Z)V", null, null);
 
 		m.visitVarInsn(Opcodes.ILOAD, 1);
 		final Label elseLabel = new Label();
 		m.visitJumpInsn(Opcodes.IFEQ, elseLabel);
+		final AbstractInsnNode branch = m.instructions.getLast();
 
 		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "doSomething", "()V",
 				false);
@@ -252,12 +257,176 @@ public class NeverExecutedFilterTest extends FilterTestBase {
 
 		m.visitLabel(endLabel);
 		m.visitInsn(Opcodes.RETURN);
-		final AbstractInsnNode ret = m.instructions.getLast();
 
 		filter.filter(m, context, output);
 
-		assertIgnored(m, new Range(marker, ret));
-		assertNoReplacedBranches();
+		// marker is the only instruction ignored (endLabel follows immediately)
+		assertIgnored(m, new Range(marker, marker));
+		// branch 0 (fall-through to live then-block) is kept; branch 1 (jump
+		// to dead else) removed
+		assertReplacedBranches(m, branch,
+				Collections.singletonList(new Replacement(0, branch, 0)));
+	}
+
+	/**
+	 * OR compound condition, dead then-block (no else):
+	 *
+	 * <pre>
+	 * if (a || b) {
+	 * 	neverReturns();
+	 * 	jacocoNeverExecuted();
+	 * }
+	 * return;
+	 * </pre>
+	 *
+	 * Two branches lead into the dead block: IFNE (branch 1 = jump when a is
+	 * true) and IFEQ (branch 0 = fall-through when b is true). Both are
+	 * suppressed.
+	 */
+	@Test
+	public void should_suppress_both_branches_for_or_in_simple_if() {
+		final MethodNode m = new MethodNode(InstrSupport.ASM_API_VERSION, 0,
+				"example", "(ZZ)V", null, null);
+
+		m.visitVarInsn(Opcodes.ILOAD, 1);
+		final Label deadLabel = new Label();
+		m.visitJumpInsn(Opcodes.IFNE, deadLabel);
+		final AbstractInsnNode ifne = m.instructions.getLast();
+
+		m.visitVarInsn(Opcodes.ILOAD, 2);
+		final Label afterLabel = new Label();
+		m.visitJumpInsn(Opcodes.IFEQ, afterLabel);
+		final AbstractInsnNode ifeq = m.instructions.getLast();
+
+		m.visitLabel(deadLabel);
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "neverReturns", "()V",
+				false);
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Bar", MARKER, "()V", false);
+		final AbstractInsnNode marker = m.instructions.getLast();
+
+		m.visitLabel(afterLabel);
+		m.visitInsn(Opcodes.RETURN);
+
+		filter.filter(m, context, output);
+
+		assertIgnored(m, new Range(marker, marker));
+		final Map<AbstractInsnNode, List<Replacement>> expected = new HashMap<AbstractInsnNode, List<Replacement>>();
+		// IFNE: dead = branch 1 (jump), live = branch 0 (fall-through)
+		expected.put(ifne,
+				Collections.singletonList(new Replacement(0, ifne, 0)));
+		// IFEQ: dead = branch 0 (fall-through), live = branch 1 (jump)
+		expected.put(ifeq,
+				Collections.singletonList(new Replacement(0, ifeq, 1)));
+		assertReplacedBranches(m, expected);
+	}
+
+	/**
+	 * OR compound condition, dead then-block, live else-block:
+	 *
+	 * <pre>
+	 * if (a || b) {
+	 * 	neverReturns();
+	 * 	jacocoNeverExecuted();
+	 * } else {
+	 * 	doSomething();
+	 * }
+	 * </pre>
+	 *
+	 * Same two dead branches as above. The dead block ends at the GOTO that
+	 * closes the then-block, so both the marker and GOTO are ignored.
+	 */
+	@Test
+	public void should_suppress_both_branches_for_or_with_dead_then_and_live_else() {
+		final MethodNode m = new MethodNode(InstrSupport.ASM_API_VERSION, 0,
+				"example", "(ZZ)V", null, null);
+
+		m.visitVarInsn(Opcodes.ILOAD, 1);
+		final Label deadLabel = new Label();
+		m.visitJumpInsn(Opcodes.IFNE, deadLabel);
+		final AbstractInsnNode ifne = m.instructions.getLast();
+
+		m.visitVarInsn(Opcodes.ILOAD, 2);
+		final Label liveLabel = new Label();
+		m.visitJumpInsn(Opcodes.IFEQ, liveLabel);
+		final AbstractInsnNode ifeq = m.instructions.getLast();
+
+		m.visitLabel(deadLabel);
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Bar", MARKER, "()V", false);
+		final AbstractInsnNode marker = m.instructions.getLast();
+		final Label endLabel = new Label();
+		m.visitJumpInsn(Opcodes.GOTO, endLabel);
+		final AbstractInsnNode gotoInsn = m.instructions.getLast();
+
+		m.visitLabel(liveLabel);
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "doSomething", "()V",
+				false);
+
+		m.visitLabel(endLabel);
+		m.visitInsn(Opcodes.RETURN);
+
+		filter.filter(m, context, output);
+
+		// marker and the GOTO closing the dead then-block are both ignored
+		assertIgnored(m, new Range(marker, gotoInsn));
+		final Map<AbstractInsnNode, List<Replacement>> expected = new HashMap<AbstractInsnNode, List<Replacement>>();
+		expected.put(ifne,
+				Collections.singletonList(new Replacement(0, ifne, 0)));
+		expected.put(ifeq,
+				Collections.singletonList(new Replacement(0, ifeq, 1)));
+		assertReplacedBranches(m, expected);
+	}
+
+	/**
+	 * AND compound condition, dead else-block: all conditionals that jump to
+	 * the else label are found and suppressed:
+	 *
+	 * <pre>
+	 * if (a && b) {
+	 * 	doSomething();
+	 * } else {
+	 * 	neverReturns();
+	 * 	jacocoNeverExecuted();
+	 * }
+	 * </pre>
+	 */
+	@Test
+	public void should_suppress_all_branches_for_and_in_else() {
+		final MethodNode m = new MethodNode(InstrSupport.ASM_API_VERSION, 0,
+				"example", "(ZZ)V", null, null);
+
+		m.visitVarInsn(Opcodes.ILOAD, 1);
+		final Label elseLabel = new Label();
+		m.visitJumpInsn(Opcodes.IFEQ, elseLabel);
+		final AbstractInsnNode ifeq1 = m.instructions.getLast();
+
+		m.visitVarInsn(Opcodes.ILOAD, 2);
+		m.visitJumpInsn(Opcodes.IFEQ, elseLabel);
+		final AbstractInsnNode ifeq2 = m.instructions.getLast();
+
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "doSomething", "()V",
+				false);
+		final Label endLabel = new Label();
+		m.visitJumpInsn(Opcodes.GOTO, endLabel);
+
+		m.visitLabel(elseLabel);
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "neverReturns", "()V",
+				false);
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Bar", MARKER, "()V", false);
+		final AbstractInsnNode marker = m.instructions.getLast();
+
+		m.visitLabel(endLabel);
+		m.visitInsn(Opcodes.RETURN);
+
+		filter.filter(m, context, output);
+
+		assertIgnored(m, new Range(marker, marker));
+		final Map<AbstractInsnNode, List<Replacement>> expected = new HashMap<AbstractInsnNode, List<Replacement>>();
+		// both IFEQs: dead = branch 1 (jump to else), live = branch 0
+		expected.put(ifeq1,
+				Collections.singletonList(new Replacement(0, ifeq1, 0)));
+		expected.put(ifeq2,
+				Collections.singletonList(new Replacement(0, ifeq2, 0)));
+		assertReplacedBranches(m, expected);
 	}
 
 	/**
