@@ -13,13 +13,21 @@
 package org.jacoco.core.internal.analysis.filter;
 
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.JumpInsnNode;
+import org.objectweb.asm.tree.LabelNode;
+import org.objectweb.asm.tree.LookupSwitchInsnNode;
 import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
+import org.objectweb.asm.tree.TableSwitchInsnNode;
 
 /**
  * Filters coverage for blocks intentionally marked as unreachable dead code.
@@ -71,11 +79,20 @@ final class NeverExecutedFilter implements IFilter {
 			return;
 		}
 
-		// (2) and (3): find marker calls within other methods
+		// (2) and (3): find marker calls within other methods.
+		// Switch dead-cases are accumulated across all markers so that multiple
+		// dead cases in the same switch produce one combined replaceBranches
+		// call (Map.put would otherwise let each marker overwrite the last).
+		final Map<AbstractInsnNode, Set<LabelNode>> switchDeadCases = new LinkedHashMap<AbstractInsnNode, Set<LabelNode>>();
 		for (final AbstractInsnNode i : methodNode.instructions) {
 			if (isMarkerCall(i)) {
-				applyFilter(i, methodNode, output);
+				applyFilter(i, methodNode, output, switchDeadCases);
 			}
+		}
+		for (final Map.Entry<AbstractInsnNode, Set<LabelNode>> entry : switchDeadCases
+				.entrySet()) {
+			output.replaceBranches(entry.getKey(),
+					liveSwitchBranches(entry.getKey(), entry.getValue()));
 		}
 	}
 
@@ -88,13 +105,14 @@ final class NeverExecutedFilter implements IFilter {
 	}
 
 	private static void applyFilter(final AbstractInsnNode marker,
-			final MethodNode methodNode, final IFilterOutput output) {
+			final MethodNode methodNode, final IFilterOutput output,
+			final Map<AbstractInsnNode, Set<LabelNode>> switchDeadCases) {
 		// Phase 1: scan backward to locate block boundaries.
 		// Collects all labels seen going backward (from innermost outward).
 		// ASM inserts line-number labels between real bytecode instructions,
 		// so multiple labels may appear before the real block-start label.
-		// Stops at the first conditional branch, GOTO, or terminal.
-		final List<AbstractInsnNode> candidateLabels = new ArrayList<AbstractInsnNode>();
+		// Stops at the first conditional branch, GOTO, switch, or terminal.
+		final List<LabelNode> candidateLabels = new ArrayList<LabelNode>();
 		AbstractInsnNode blockEndLabel = null;
 		AbstractInsnNode backwardConditional = null;
 
@@ -107,7 +125,7 @@ final class NeverExecutedFilter implements IFilter {
 				continue;
 			}
 			if (type == AbstractInsnNode.LABEL) {
-				candidateLabels.add(scan);
+				candidateLabels.add((LabelNode) scan);
 				scan = scan.getPrevious();
 				continue;
 			}
@@ -122,6 +140,8 @@ final class NeverExecutedFilter implements IFilter {
 				break;
 			}
 			switch (op) {
+			case Opcodes.TABLESWITCH:
+			case Opcodes.LOOKUPSWITCH:
 			case Opcodes.RETURN:
 			case Opcodes.IRETURN:
 			case Opcodes.LRETURN:
@@ -137,19 +157,22 @@ final class NeverExecutedFilter implements IFilter {
 			}
 		}
 
-		// Phase 2: collect all conditional branches controlling entry to the
-		// dead block. Try each candidate label from innermost outward; the
-		// first one that is actually targeted by a branch (or whose predecessor
-		// is a conditional) is the real dead-block-start label.
+		// Phase 2: collect all branches controlling entry to the dead block.
+		// Try each candidate label from innermost outward; the first one that
+		// is actually targeted by a branch or switch is the real dead-block
+		// start label.
 		final List<BranchInfo> branchInfos = new ArrayList<BranchInfo>();
 
-		for (final AbstractInsnNode candidateLabel : candidateLabels) {
-			// Label scan: branches that JUMP into the dead block have
-			// .label == candidateLabel; their dead branch is branch 1 (jump).
+		for (final LabelNode candidateLabel : candidateLabels) {
 			for (final AbstractInsnNode c : methodNode.instructions) {
-				if (isConditionalBranch(c.getOpcode())
+				final int op = c.getOpcode();
+				// Conditional jump into dead block: dead branch is 1 (jump).
+				if (isConditionalBranch(op)
 						&& ((JumpInsnNode) c).label == candidateLabel) {
 					branchInfos.add(new BranchInfo(c, 1));
+					// Switch targeting dead block: record switch + dead label.
+				} else if (isSwitchTarget(c, candidateLabel)) {
+					branchInfos.add(new BranchInfo(c, candidateLabel));
 				}
 			}
 			// Predecessor scan: the branch whose FALL-THROUGH reaches
@@ -170,10 +193,21 @@ final class NeverExecutedFilter implements IFilter {
 			branchInfos.add(new BranchInfo(backwardConditional, 0));
 		}
 
-		// Phase 3: apply branch replacements. Each dead branch is replaced by
-		// a single replacement branch tracking the live exit path.
-		if (blockEndLabel != null) {
-			for (final BranchInfo info : branchInfos) {
+		// Phase 3: apply branch replacements.
+		for (final BranchInfo info : branchInfos) {
+			if (info.deadCaseLabel != null) {
+				// Switch: accumulate dead case label; combined replacement is
+				// emitted by filter() after all markers have been processed, so
+				// multiple dead cases in the same switch don't overwrite each
+				// other.
+				Set<LabelNode> dead = switchDeadCases.get(info.branch);
+				if (dead == null) {
+					dead = new LinkedHashSet<LabelNode>();
+					switchDeadCases.put(info.branch, dead);
+				}
+				dead.add(info.deadCaseLabel);
+			} else if (blockEndLabel != null) {
+				// Conditional: one replacement branch for the live exit.
 				final Replacements replacements = new Replacements();
 				replacements.add(blockEndLabel, info.branch,
 						1 - info.deadBranchIndex);
@@ -182,9 +216,21 @@ final class NeverExecutedFilter implements IFilter {
 		}
 
 		// Phase 4: ignore dead code from the marker to the end of the block.
-		final AbstractInsnNode blockEnd = (blockEndLabel != null)
-				? findBlockEnd(marker, blockEndLabel)
-				: findTerminal(marker);
+		final boolean hasSwitchInfo = !branchInfos.isEmpty()
+				&& branchInfos.get(0).deadCaseLabel != null;
+		final AbstractInsnNode blockEnd;
+		if (hasSwitchInfo) {
+			// Switch: stop at whichever boundary comes first —
+			// blockEndLabel (the label at the switch's end, from a preceding
+			// live-case GOTO), the start of the next case label (for
+			// fall-through dead cases), or a GOTO/terminal (for break).
+			blockEnd = findSwitchCaseEnd(marker, branchInfos.get(0).branch,
+					blockEndLabel);
+		} else if (blockEndLabel != null) {
+			blockEnd = findBlockEnd(marker, blockEndLabel);
+		} else {
+			blockEnd = findTerminal(marker);
+		}
 		if (blockEnd != null) {
 			output.ignore(marker, blockEnd);
 		}
@@ -298,14 +344,130 @@ final class NeverExecutedFilter implements IFilter {
 		return null;
 	}
 
+	private static boolean isSwitchTarget(final AbstractInsnNode insn,
+			final LabelNode label) {
+		if (insn.getOpcode() == Opcodes.TABLESWITCH) {
+			final TableSwitchInsnNode ts = (TableSwitchInsnNode) insn;
+			if (ts.dflt == label) {
+				return true;
+			}
+			for (final LabelNode l : ts.labels) {
+				if (l == label) {
+					return true;
+				}
+			}
+		} else if (insn.getOpcode() == Opcodes.LOOKUPSWITCH) {
+			final LookupSwitchInsnNode ls = (LookupSwitchInsnNode) insn;
+			if (ls.dflt == label) {
+				return true;
+			}
+			for (final LabelNode l : ls.labels) {
+				if (l == label) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Builds replacement branches for a switch, suppressing each label in
+	 * {@code deadCaseLabels} and keeping all remaining live arms.
+	 */
+	private static Replacements liveSwitchBranches(
+			final AbstractInsnNode switchInsn,
+			final Set<LabelNode> deadCaseLabels) {
+		final List<LabelNode> labels;
+		final LabelNode dflt;
+		if (switchInsn.getOpcode() == Opcodes.TABLESWITCH) {
+			final TableSwitchInsnNode ts = (TableSwitchInsnNode) switchInsn;
+			labels = ts.labels;
+			dflt = ts.dflt;
+		} else {
+			final LookupSwitchInsnNode ls = (LookupSwitchInsnNode) switchInsn;
+			labels = ls.labels;
+			dflt = ls.dflt;
+		}
+		final Replacements replacements = new Replacements();
+		if (!deadCaseLabels.contains(dflt)) {
+			replacements.add(dflt, switchInsn, 0);
+		}
+		final Set<LabelNode> seen = new HashSet<LabelNode>();
+		int branchIndex = 0;
+		for (final LabelNode label : labels) {
+			if (label != dflt && seen.add(label)) {
+				branchIndex++;
+				if (!deadCaseLabels.contains(label)) {
+					replacements.add(label, switchInsn, branchIndex);
+				}
+			}
+		}
+		return replacements;
+	}
+
+	/**
+	 * Scans forward from {@code marker} to find the last instruction of the
+	 * dead switch case. Stops at the first {@code GOTO} (break statement,
+	 * inclusive), any terminal opcode (inclusive), {@code blockEndLabel}
+	 * (exclusive — the end of the switch block from a preceding live-case
+	 * GOTO), or the label of the next case of {@code switchInsn} (exclusive —
+	 * to preserve fall-through into a live case).
+	 */
+	private static AbstractInsnNode findSwitchCaseEnd(
+			final AbstractInsnNode marker, final AbstractInsnNode switchInsn,
+			final AbstractInsnNode blockEndLabel) {
+		AbstractInsnNode last = marker;
+		AbstractInsnNode i = marker.getNext();
+		while (i != null) {
+			if (i == blockEndLabel) {
+				return last;
+			}
+			if (i.getType() == AbstractInsnNode.LABEL
+					&& isSwitchTarget(switchInsn, (LabelNode) i)) {
+				return last;
+			}
+			final int op = i.getOpcode();
+			if (op == Opcodes.GOTO) {
+				return i;
+			}
+			switch (op) {
+			case Opcodes.RETURN:
+			case Opcodes.IRETURN:
+			case Opcodes.LRETURN:
+			case Opcodes.FRETURN:
+			case Opcodes.DRETURN:
+			case Opcodes.ARETURN:
+			case Opcodes.ATHROW:
+				return i;
+			default:
+				if (op >= 0) {
+					last = i;
+				}
+				break;
+			}
+			i = i.getNext();
+		}
+		return last;
+	}
+
 	private static final class BranchInfo {
 		final AbstractInsnNode branch;
-		/** 0 = fall-through into dead block; 1 = jump into dead block. */
+		/** 0 = fall-through into dead block; 1 = jump; -1 for switch. */
 		final int deadBranchIndex;
+		/** null for conditional branches; dead arm label for switch. */
+		final LabelNode deadCaseLabel;
 
 		BranchInfo(final AbstractInsnNode branch, final int deadBranchIndex) {
 			this.branch = branch;
 			this.deadBranchIndex = deadBranchIndex;
+			this.deadCaseLabel = null;
+		}
+
+		BranchInfo(final AbstractInsnNode branch,
+				final LabelNode deadCaseLabel) {
+			this.branch = branch;
+			this.deadBranchIndex = -1;
+			this.deadCaseLabel = deadCaseLabel;
 		}
 	}
 

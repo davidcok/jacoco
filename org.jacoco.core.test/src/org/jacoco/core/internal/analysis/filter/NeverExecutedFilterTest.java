@@ -430,6 +430,243 @@ public class NeverExecutedFilterTest extends FilterTestBase {
 	}
 
 	/**
+	 * Switch with dead default case:
+	 *
+	 * <pre>
+	 * switch (x) {
+	 * case 1:
+	 * 	doSomething();
+	 * 	break;
+	 * default:
+	 * 	neverReturns();
+	 * 	jacocoNeverExecuted();
+	 * }
+	 * </pre>
+	 *
+	 * The default branch is suppressed; the live case-1 branch is kept as a
+	 * single replacement branch (below the 2-branch threshold).
+	 */
+	@Test
+	public void should_suppress_default_branch_for_dead_switch_default() {
+		final MethodNode m = new MethodNode(InstrSupport.ASM_API_VERSION, 0,
+				"example", "(I)V", null, null);
+
+		m.visitVarInsn(Opcodes.ILOAD, 1);
+		final Label case1Label = new Label();
+		final Label defaultLabel = new Label();
+		final Label endLabel = new Label();
+		m.visitTableSwitchInsn(1, 1, defaultLabel, case1Label);
+		final AbstractInsnNode switchInsn = m.instructions.getLast();
+
+		m.visitLabel(case1Label);
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "doSomething", "()V",
+				false);
+		m.visitJumpInsn(Opcodes.GOTO, endLabel);
+
+		m.visitLabel(defaultLabel);
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "neverReturns", "()V",
+				false);
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Bar", MARKER, "()V", false);
+		final AbstractInsnNode marker = m.instructions.getLast();
+
+		m.visitLabel(endLabel);
+		m.visitInsn(Opcodes.RETURN);
+
+		filter.filter(m, context, output);
+
+		assertIgnored(m, new Range(marker, marker));
+		// 1 replacement branch: covered if switchInsn.branch[1] (case 1) is
+		// covered (branch 0 = dflt is suppressed)
+		assertReplacedBranches(m, switchInsn,
+				Collections.singletonList(new Replacement(0, switchInsn, 1)));
+	}
+
+	/**
+	 * Switch with dead non-default case:
+	 *
+	 * <pre>
+	 * switch (x) {
+	 * case 0:
+	 * 	neverReturns();
+	 * 	jacocoNeverExecuted();
+	 * 	break;
+	 * case 1:
+	 * 	doSomething();
+	 * 	break;
+	 * }
+	 * </pre>
+	 *
+	 * Case 0 is suppressed; the live default and case-1 branches are kept as
+	 * two replacement branches.
+	 */
+	@Test
+	public void should_suppress_case_branch_for_dead_switch_case() {
+		final MethodNode m = new MethodNode(InstrSupport.ASM_API_VERSION, 0,
+				"example", "(I)V", null, null);
+
+		m.visitVarInsn(Opcodes.ILOAD, 1);
+		final Label case0Label = new Label();
+		final Label case1Label = new Label();
+		final Label endLabel = new Label();
+		m.visitTableSwitchInsn(0, 1, endLabel, case0Label, case1Label);
+		final AbstractInsnNode switchInsn = m.instructions.getLast();
+
+		m.visitLabel(case0Label);
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "neverReturns", "()V",
+				false);
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Bar", MARKER, "()V", false);
+		final AbstractInsnNode marker = m.instructions.getLast();
+		m.visitJumpInsn(Opcodes.GOTO, endLabel);
+		final AbstractInsnNode gotoInsn = m.instructions.getLast();
+
+		m.visitLabel(case1Label);
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "doSomething", "()V",
+				false);
+
+		m.visitLabel(endLabel);
+		m.visitInsn(Opcodes.RETURN);
+
+		filter.filter(m, context, output);
+
+		assertIgnored(m, new Range(marker, gotoInsn));
+		// 2 replacement branches: dflt (branch 0) and case 1 (branch 2);
+		// case 0 (branch 1) is suppressed
+		final Map<AbstractInsnNode, List<Replacement>> expected = new HashMap<AbstractInsnNode, List<Replacement>>();
+		expected.put(switchInsn,
+				java.util.Arrays.asList(new Replacement(0, switchInsn, 0),
+						new Replacement(1, switchInsn, 2)));
+		assertReplacedBranches(m, expected);
+	}
+
+	/**
+	 * Switch with two dead non-default cases, each marked separately. Both dead
+	 * case labels must be suppressed in one combined replacement — the second
+	 * marker must not overwrite the first:
+	 *
+	 * <pre>
+	 * switch (x) {
+	 * case 0:
+	 * 	neverReturns();
+	 * 	jacocoNeverExecuted();
+	 * 	break;
+	 * case 1:
+	 * 	doSomething();
+	 * 	break;
+	 * case 2:
+	 * 	neverReturns();
+	 * 	jacocoNeverExecuted();
+	 * 	break;
+	 * }
+	 * </pre>
+	 *
+	 * Only case 1 and the implicit default are live; cases 0 and 2 are both
+	 * suppressed in a single combined {@code replaceBranches} call.
+	 */
+	@Test
+	public void should_suppress_multiple_dead_cases_in_same_switch() {
+		final MethodNode m = new MethodNode(InstrSupport.ASM_API_VERSION, 0,
+				"example", "(I)V", null, null);
+
+		m.visitVarInsn(Opcodes.ILOAD, 1);
+		final Label case0Label = new Label();
+		final Label case1Label = new Label();
+		final Label case2Label = new Label();
+		final Label endLabel = new Label();
+		m.visitTableSwitchInsn(0, 2, endLabel, case0Label, case1Label,
+				case2Label);
+		final AbstractInsnNode switchInsn = m.instructions.getLast();
+
+		m.visitLabel(case0Label);
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "neverReturns", "()V",
+				false);
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Bar", MARKER, "()V", false);
+		final AbstractInsnNode marker0 = m.instructions.getLast();
+		m.visitJumpInsn(Opcodes.GOTO, endLabel);
+		final AbstractInsnNode goto0 = m.instructions.getLast();
+
+		m.visitLabel(case1Label);
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "doSomething", "()V",
+				false);
+		m.visitJumpInsn(Opcodes.GOTO, endLabel);
+
+		m.visitLabel(case2Label);
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "neverReturns", "()V",
+				false);
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Bar", MARKER, "()V", false);
+		final AbstractInsnNode marker2 = m.instructions.getLast();
+		m.visitJumpInsn(Opcodes.GOTO, endLabel);
+		final AbstractInsnNode goto2 = m.instructions.getLast();
+
+		m.visitLabel(endLabel);
+		m.visitInsn(Opcodes.RETURN);
+
+		filter.filter(m, context, output);
+
+		// both dead blocks are ignored
+		assertIgnored(m, new Range(marker0, goto0), new Range(marker2, goto2));
+		// cases 0 (branch 1) and 2 (branch 3) suppressed; dflt (0) and case 1
+		// (branch 2) kept as replacement branches 0 and 1
+		assertReplacedBranches(m, switchInsn,
+				java.util.Arrays.asList(new Replacement(0, switchInsn, 0),
+						new Replacement(1, switchInsn, 2)));
+	}
+
+	/**
+	 * Dead switch case with fall-through into a live case. The ignored range
+	 * must stop at the live case's label so that the live case's code is not
+	 * suppressed:
+	 *
+	 * <pre>
+	 * switch (x) {
+	 * case 0:
+	 * 	neverReturns();
+	 * 	jacocoNeverExecuted();
+	 * 	// fall through — no break
+	 * case 1:
+	 * 	doSomething(); // must NOT be ignored
+	 * 	break;
+	 * }
+	 * </pre>
+	 */
+	@Test
+	public void should_stop_ignore_at_live_case_label_on_fall_through() {
+		final MethodNode m = new MethodNode(InstrSupport.ASM_API_VERSION, 0,
+				"example", "(I)V", null, null);
+
+		m.visitVarInsn(Opcodes.ILOAD, 1);
+		final Label case0Label = new Label();
+		final Label case1Label = new Label();
+		final Label endLabel = new Label();
+		m.visitTableSwitchInsn(0, 1, endLabel, case0Label, case1Label);
+		final AbstractInsnNode switchInsn = m.instructions.getLast();
+
+		m.visitLabel(case0Label);
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "neverReturns", "()V",
+				false);
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Bar", MARKER, "()V", false);
+		final AbstractInsnNode marker = m.instructions.getLast();
+		// no GOTO here — fall through to case1
+
+		m.visitLabel(case1Label);
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "doSomething", "()V",
+				false);
+		final AbstractInsnNode doSomething = m.instructions.getLast();
+		m.visitJumpInsn(Opcodes.GOTO, endLabel);
+
+		m.visitLabel(endLabel);
+		m.visitInsn(Opcodes.RETURN);
+
+		filter.filter(m, context, output);
+
+		// only the marker itself is ignored; doSomething is NOT ignored
+		assertIgnored(m, new Range(marker, marker));
+		// case 0 (branch 1) suppressed; dflt (0) and case 1 (branch 2) kept
+		assertReplacedBranches(m, switchInsn,
+				java.util.Arrays.asList(new Replacement(0, switchInsn, 0),
+						new Replacement(1, switchInsn, 2)));
+	}
+
+	/**
 	 * A regular method with no marker call is not filtered at all.
 	 */
 	@Test

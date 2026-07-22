@@ -14,6 +14,7 @@ package org.jacoco.core.test.validation.java5.targets;
 
 import static org.jacoco.core.test.validation.targets.Stubs.ex;
 import static org.jacoco.core.test.validation.targets.Stubs.f;
+import static org.jacoco.core.test.validation.targets.Stubs.i1;
 import static org.jacoco.core.test.validation.targets.Stubs.nop;
 import static org.jacoco.core.test.validation.targets.Stubs.t;
 
@@ -39,6 +40,10 @@ public class NeverExecutedTarget {
 		deadAndElseBlock();
 		deadAndThenBlockFT();
 		deadAndThenBlockTF();
+		deadSwitchDefault();
+		deadSwitchCase();
+		deadSwitchMultipleCases();
+		deadSwitchCaseWithFallThrough();
 	}
 
 	/**
@@ -147,6 +152,82 @@ public class NeverExecutedTarget {
 		if (t() && f()) { // assertFullyCovered(1, 1)
 			ex(); // assertNotCovered()
 			jacocoNeverExecuted(); // assertEmpty()
+		}
+	}
+
+	/**
+	 * Switch with dead default case. {@code i1()} always returns 1 so the
+	 * default arm is never taken. The filter suppresses the default branch,
+	 * leaving only the live case-1 branch (1 replacement branch, below JaCoCo's
+	 * 2-branch threshold → no branch counter).
+	 */
+	private static void deadSwitchDefault() {
+		switch (i1()) { // assertFullyCovered()
+		case 1:
+			nop(); // assertFullyCovered()
+			break;
+		default:
+			ex(); // assertNotCovered()
+			jacocoNeverExecuted(); // assertEmpty()
+		}
+	}
+
+	/**
+	 * Switch with dead case 0. {@code i1()} always returns 1 so case 0 is never
+	 * taken. The filter suppresses case 0, leaving the live default and case-1
+	 * branches. Default is never taken (1 missed) and case 1 is always taken (1
+	 * covered), producing a 1-missed/1-covered branch counter.
+	 */
+	private static void deadSwitchCase() {
+		switch (i1()) { // assertFullyCovered(1, 1)
+		case 0:
+			ex(); // assertNotCovered()
+			jacocoNeverExecuted(); // assertEmpty()
+			break;
+		case 1:
+			nop(); // assertFullyCovered()
+			break;
+		}
+	}
+
+	/**
+	 * Switch with two dead non-default cases and one live case. {@code i1()}
+	 * always returns 1 so cases 0 and 2 are never taken. Both are suppressed in
+	 * a single combined replacement, leaving the live default (never taken, 1
+	 * missed) and case-1 (always taken, 1 covered) branches.
+	 */
+	private static void deadSwitchMultipleCases() {
+		switch (i1()) { // assertFullyCovered(1, 1)
+		case 0:
+			ex(); // assertNotCovered()
+			jacocoNeverExecuted(); // assertEmpty()
+			break;
+		case 1:
+			nop(); // assertFullyCovered()
+			break;
+		case 2:
+			ex(); // assertNotCovered()
+			jacocoNeverExecuted(); // assertEmpty()
+			break;
+		}
+	}
+
+	/**
+	 * Switch with a dead case that falls through into a live case. {@code i1()}
+	 * always returns 1 so case 0 is never taken. The marker is in case 0; case
+	 * 0 has no {@code break}, so control falls through to case 1. The filter
+	 * must stop ignoring at the case-1 label so that {@code nop()} is not
+	 * incorrectly suppressed. The switch line retains 2 replacement branches
+	 * (default missed, case-1 covered).
+	 */
+	private static void deadSwitchCaseWithFallThrough() {
+		switch (i1()) { // assertFullyCovered(1, 1)
+		case 0:
+			ex(); // assertNotCovered()
+			jacocoNeverExecuted(); // assertEmpty()
+		case 1:
+			nop(); // assertFullyCovered()
+			break;
 		}
 	}
 
