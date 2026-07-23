@@ -19,11 +19,13 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.logging.Logger;
 
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.JumpInsnNode;
 import org.objectweb.asm.tree.LabelNode;
+import org.objectweb.asm.tree.LineNumberNode;
 import org.objectweb.asm.tree.LookupSwitchInsnNode;
 import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
@@ -63,6 +65,9 @@ import org.objectweb.asm.tree.TableSwitchInsnNode;
  */
 final class NeverExecutedFilter implements IFilter {
 
+	private static final Logger LOG = Logger
+			.getLogger(NeverExecutedFilter.class.getName());
+
 	static final String MARKER_NAME = "jacocoNeverExecuted";
 	private static final String MARKER_DESC = "()V";
 
@@ -86,13 +91,16 @@ final class NeverExecutedFilter implements IFilter {
 		final Map<AbstractInsnNode, Set<LabelNode>> switchDeadCases = new LinkedHashMap<AbstractInsnNode, Set<LabelNode>>();
 		for (final AbstractInsnNode i : methodNode.instructions) {
 			if (isMarkerCall(i)) {
-				applyFilter(i, methodNode, output, switchDeadCases);
+				applyFilter(i, methodNode, context, output, switchDeadCases);
 			}
 		}
 		for (final Map.Entry<AbstractInsnNode, Set<LabelNode>> entry : switchDeadCases
 				.entrySet()) {
-			output.replaceBranches(entry.getKey(),
-					liveSwitchBranches(entry.getKey(), entry.getValue()));
+			final Replacements r = liveSwitchBranches(entry.getKey(),
+					entry.getValue());
+			if (!r.isEmpty()) {
+				output.replaceBranches(entry.getKey(), r);
+			}
 		}
 	}
 
@@ -105,13 +113,18 @@ final class NeverExecutedFilter implements IFilter {
 	}
 
 	private static void applyFilter(final AbstractInsnNode marker,
-			final MethodNode methodNode, final IFilterOutput output,
+			final MethodNode methodNode, final IFilterContext context,
+			final IFilterOutput output,
 			final Map<AbstractInsnNode, Set<LabelNode>> switchDeadCases) {
 		// Phase 1: scan backward to locate block boundaries.
 		// Collects all labels seen going backward (from innermost outward).
 		// ASM inserts line-number labels between real bytecode instructions,
 		// so multiple labels may appear before the real block-start label.
 		// Stops at the first conditional branch, GOTO, switch, or terminal.
+		// If any real instruction (not a label/frame/line) is found before a
+		// controlling branch the marker is not first in the block; we warn and
+		// suppress dead code only (no branch replacement).
+		boolean misplaced = false;
 		final List<LabelNode> candidateLabels = new ArrayList<LabelNode>();
 		AbstractInsnNode blockEndLabel = null;
 		AbstractInsnNode backwardConditional = null;
@@ -152,9 +165,20 @@ final class NeverExecutedFilter implements IFilter {
 				scan = null;
 				break;
 			default:
-				scan = scan.getPrevious();
+				// Real instruction before any controlling branch: marker is
+				// not first in the dead block. Stop scanning immediately.
+				misplaced = true;
+				scan = null;
 				break;
 			}
+		}
+
+		if (misplaced) {
+			LOG.warning(context.getSourceFileName() + ":" + markerLine(marker)
+					+ ": " + MARKER_NAME
+					+ "() is not the first instruction in its block"
+					+ " and will be ignored in method " + methodNode.name);
+			return;
 		}
 
 		// Phase 2: collect all branches controlling entry to the dead block.
@@ -229,6 +253,10 @@ final class NeverExecutedFilter implements IFilter {
 		} else if (blockEndLabel != null) {
 			blockEnd = findBlockEnd(marker, blockEndLabel);
 		} else {
+			LOG.warning(context.getSourceFileName() + ":" + markerLine(marker)
+					+ ": " + MARKER_NAME
+					+ "() has no enclosing conditional block in method "
+					+ methodNode.name);
 			blockEnd = findTerminal(marker);
 		}
 		if (blockEnd != null) {
@@ -288,6 +316,17 @@ final class NeverExecutedFilter implements IFilter {
 		return false;
 	}
 
+	private static int markerLine(final AbstractInsnNode marker) {
+		AbstractInsnNode n = marker.getPrevious();
+		while (n != null) {
+			if (n.getType() == AbstractInsnNode.LINE) {
+				return ((LineNumberNode) n).line;
+			}
+			n = n.getPrevious();
+		}
+		return -1;
+	}
+
 	/**
 	 * Walks forward from {@code marker} to find the last instruction of the
 	 * dead block. Stops just before {@code blockEndLabel} or at a terminal
@@ -301,19 +340,8 @@ final class NeverExecutedFilter implements IFilter {
 			if (i == blockEndLabel) {
 				return last;
 			}
-			switch (i.getOpcode()) {
-			case Opcodes.RETURN:
-			case Opcodes.IRETURN:
-			case Opcodes.LRETURN:
-			case Opcodes.FRETURN:
-			case Opcodes.DRETURN:
-			case Opcodes.ARETURN:
-			case Opcodes.ATHROW:
-				return i;
-			default:
-				if (i.getOpcode() >= 0) {
-					last = i;
-				}
+			if (i.getOpcode() >= 0) {
+				last = i;
 			}
 			i = i.getNext();
 		}
@@ -426,24 +454,11 @@ final class NeverExecutedFilter implements IFilter {
 					&& isSwitchTarget(switchInsn, (LabelNode) i)) {
 				return last;
 			}
-			final int op = i.getOpcode();
-			if (op == Opcodes.GOTO) {
+			if (i.getOpcode() == Opcodes.GOTO) {
 				return i;
 			}
-			switch (op) {
-			case Opcodes.RETURN:
-			case Opcodes.IRETURN:
-			case Opcodes.LRETURN:
-			case Opcodes.FRETURN:
-			case Opcodes.DRETURN:
-			case Opcodes.ARETURN:
-			case Opcodes.ATHROW:
-				return i;
-			default:
-				if (op >= 0) {
-					last = i;
-				}
-				break;
+			if (i.getOpcode() >= 0) {
+				last = i;
 			}
 			i = i.getNext();
 		}

@@ -99,6 +99,13 @@ public final class Replacements {
 	}
 
 	/**
+	 * @return {@code true} if no replacement branches have been added
+	 */
+	public boolean isEmpty() {
+		return newBranches.isEmpty();
+	}
+
+	/**
 	 * @return the accumulated information in the order of
 	 *         {@link #add(AbstractInsnNode, AbstractInsnNode, int) additions}
 	 */

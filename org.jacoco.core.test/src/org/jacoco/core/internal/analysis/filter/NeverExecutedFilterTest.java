@@ -67,19 +67,19 @@ public class NeverExecutedFilterTest extends FilterTestBase {
 	}
 
 	/**
-	 * Dead block is the fall-through of an if-statement with no explicit
-	 * terminal before the block-ending label:
+	 * Marker is first in the dead block; no trailing dead code between it and
+	 * the block-ending label:
 	 *
 	 * <pre>
 	 * if (x == null) {
-	 * 	neverReturns();
 	 * 	jacocoNeverExecuted();
+	 * 	neverReturns();
 	 * }
 	 * return;
 	 * </pre>
 	 */
 	@Test
-	public void should_suppress_branch_and_ignore_marker_when_no_trailing_dead_code() {
+	public void should_suppress_branch_and_ignore_to_end_when_marker_is_first() {
 		final MethodNode m = new MethodNode(InstrSupport.ASM_API_VERSION, 0,
 				"example", "(Ljava/lang/Object;)V", null, null);
 
@@ -88,32 +88,29 @@ public class NeverExecutedFilterTest extends FilterTestBase {
 		m.visitJumpInsn(Opcodes.IFNONNULL, afterLabel);
 		final AbstractInsnNode branch = m.instructions.getLast();
 
-		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "neverReturns", "()V",
-				false);
 		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Bar", MARKER, "()V", false);
 		final AbstractInsnNode marker = m.instructions.getLast();
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "neverReturns", "()V",
+				false);
+		final AbstractInsnNode neverReturns = m.instructions.getLast();
 
 		m.visitLabel(afterLabel);
 		m.visitInsn(Opcodes.RETURN);
 
 		filter.filter(m, context, output);
 
-		// marker is the only instruction ignored (label follows immediately)
-		assertIgnored(m, new Range(marker, marker));
-		// branch 1 (jump, skips dead block) is kept; branch 0 (fall-through)
-		// removed
+		assertIgnored(m, new Range(marker, neverReturns));
 		assertReplacedBranches(m, branch,
 				Collections.singletonList(new Replacement(0, branch, 1)));
 	}
 
 	/**
-	 * Dead block has additional dead instructions after the marker and an
-	 * explicit ATHROW before the block-ending label:
+	 * Marker is first; dead block ends at an explicit ATHROW:
 	 *
 	 * <pre>
 	 * if (!ok) {
-	 * 	buildAndThrow(computeMsg());
 	 * 	jacocoNeverExecuted();
+	 * 	buildAndThrow(computeMsg());
 	 * 	throw new AssertionError("unreachable");
 	 * }
 	 * return;
@@ -129,12 +126,12 @@ public class NeverExecutedFilterTest extends FilterTestBase {
 		m.visitJumpInsn(Opcodes.IFNE, afterLabel);
 		final AbstractInsnNode branch = m.instructions.getLast();
 
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Bar", MARKER, "()V", false);
+		final AbstractInsnNode marker = m.instructions.getLast();
 		m.visitTypeInsn(Opcodes.NEW, "java/lang/AssertionError");
 		m.visitInsn(Opcodes.DUP);
 		m.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/AssertionError",
 				"<init>", "()V", false);
-		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Bar", MARKER, "()V", false);
-		final AbstractInsnNode marker = m.instructions.getLast();
 		m.visitInsn(Opcodes.ATHROW);
 		final AbstractInsnNode athrow = m.instructions.getLast();
 
@@ -149,13 +146,13 @@ public class NeverExecutedFilterTest extends FilterTestBase {
 	}
 
 	/**
-	 * Dead block has additional dead instructions after the marker before the
-	 * block-ending label (but no terminal opcode in the dead block):
+	 * Marker is first; additional dead instructions follow before the
+	 * block-ending label:
 	 *
 	 * <pre>
 	 * if (bad) {
-	 * 	neverReturns();
 	 * 	jacocoNeverExecuted();
+	 * 	neverReturns();
 	 * 	int unused = compute(); // dead code after marker
 	 * }
 	 * return;
@@ -171,12 +168,11 @@ public class NeverExecutedFilterTest extends FilterTestBase {
 		m.visitJumpInsn(Opcodes.IFEQ, afterLabel);
 		final AbstractInsnNode branch = m.instructions.getLast();
 
-		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "neverReturns", "()V",
-				false);
 		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Bar", MARKER, "()V", false);
 		final AbstractInsnNode marker = m.instructions.getLast();
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "neverReturns", "()V",
+				false);
 		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "compute", "()I", false);
-		final AbstractInsnNode compute = m.instructions.getLast();
 		m.visitInsn(Opcodes.POP);
 		final AbstractInsnNode pop = m.instructions.getLast();
 
@@ -196,8 +192,8 @@ public class NeverExecutedFilterTest extends FilterTestBase {
 	 *
 	 * <pre>
 	 * void foo() {
-	 * 	alwaysThrows();
 	 * 	jacocoNeverExecuted();
+	 * 	alwaysThrows();
 	 * }
 	 * </pre>
 	 */
@@ -206,10 +202,10 @@ public class NeverExecutedFilterTest extends FilterTestBase {
 		final MethodNode m = new MethodNode(InstrSupport.ASM_API_VERSION, 0,
 				"example", "()V", null, null);
 
-		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "alwaysThrows", "()V",
-				false);
 		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Bar", MARKER, "()V", false);
 		final AbstractInsnNode marker = m.instructions.getLast();
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "alwaysThrows", "()V",
+				false);
 		m.visitInsn(Opcodes.RETURN);
 		final AbstractInsnNode ret = m.instructions.getLast();
 
@@ -220,17 +216,14 @@ public class NeverExecutedFilterTest extends FilterTestBase {
 	}
 
 	/**
-	 * Else-branch pattern: the dead block is the else block and the live block
-	 * is the then block. The GOTO at the end of the then block is transparent
-	 * to the backward scan; the filter locates the IFEQ and suppresses its jump
-	 * branch (branch 1):
+	 * Else-branch pattern: the dead block is the else block:
 	 *
 	 * <pre>
 	 * if (good) {
 	 * 	doSomething();
 	 * } else {
-	 * 	neverReturns();
 	 * 	jacocoNeverExecuted();
+	 * 	neverReturns();
 	 * }
 	 * </pre>
 	 */
@@ -250,20 +243,20 @@ public class NeverExecutedFilterTest extends FilterTestBase {
 		m.visitJumpInsn(Opcodes.GOTO, endLabel);
 
 		m.visitLabel(elseLabel);
-		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "neverReturns", "()V",
-				false);
 		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Bar", MARKER, "()V", false);
 		final AbstractInsnNode marker = m.instructions.getLast();
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "neverReturns", "()V",
+				false);
+		final AbstractInsnNode neverReturns = m.instructions.getLast();
 
 		m.visitLabel(endLabel);
 		m.visitInsn(Opcodes.RETURN);
 
 		filter.filter(m, context, output);
 
-		// marker is the only instruction ignored (endLabel follows immediately)
-		assertIgnored(m, new Range(marker, marker));
-		// branch 0 (fall-through to live then-block) is kept; branch 1 (jump
-		// to dead else) removed
+		assertIgnored(m, new Range(marker, neverReturns));
+		// branch 0 (fall-through to live then-block) kept; branch 1 (jump to
+		// dead else) removed
 		assertReplacedBranches(m, branch,
 				Collections.singletonList(new Replacement(0, branch, 0)));
 	}
@@ -273,15 +266,11 @@ public class NeverExecutedFilterTest extends FilterTestBase {
 	 *
 	 * <pre>
 	 * if (a || b) {
-	 * 	neverReturns();
 	 * 	jacocoNeverExecuted();
+	 * 	neverReturns();
 	 * }
 	 * return;
 	 * </pre>
-	 *
-	 * Two branches lead into the dead block: IFNE (branch 1 = jump when a is
-	 * true) and IFEQ (branch 0 = fall-through when b is true). Both are
-	 * suppressed.
 	 */
 	@Test
 	public void should_suppress_both_branches_for_or_in_simple_if() {
@@ -299,17 +288,18 @@ public class NeverExecutedFilterTest extends FilterTestBase {
 		final AbstractInsnNode ifeq = m.instructions.getLast();
 
 		m.visitLabel(deadLabel);
-		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "neverReturns", "()V",
-				false);
 		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Bar", MARKER, "()V", false);
 		final AbstractInsnNode marker = m.instructions.getLast();
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "neverReturns", "()V",
+				false);
+		final AbstractInsnNode neverReturns = m.instructions.getLast();
 
 		m.visitLabel(afterLabel);
 		m.visitInsn(Opcodes.RETURN);
 
 		filter.filter(m, context, output);
 
-		assertIgnored(m, new Range(marker, marker));
+		assertIgnored(m, new Range(marker, neverReturns));
 		final Map<AbstractInsnNode, List<Replacement>> expected = new HashMap<AbstractInsnNode, List<Replacement>>();
 		// IFNE: dead = branch 1 (jump), live = branch 0 (fall-through)
 		expected.put(ifne,
@@ -325,15 +315,11 @@ public class NeverExecutedFilterTest extends FilterTestBase {
 	 *
 	 * <pre>
 	 * if (a || b) {
-	 * 	neverReturns();
 	 * 	jacocoNeverExecuted();
 	 * } else {
 	 * 	doSomething();
 	 * }
 	 * </pre>
-	 *
-	 * Same two dead branches as above. The dead block ends at the GOTO that
-	 * closes the then-block, so both the marker and GOTO are ignored.
 	 */
 	@Test
 	public void should_suppress_both_branches_for_or_with_dead_then_and_live_else() {
@@ -366,7 +352,6 @@ public class NeverExecutedFilterTest extends FilterTestBase {
 
 		filter.filter(m, context, output);
 
-		// marker and the GOTO closing the dead then-block are both ignored
 		assertIgnored(m, new Range(marker, gotoInsn));
 		final Map<AbstractInsnNode, List<Replacement>> expected = new HashMap<AbstractInsnNode, List<Replacement>>();
 		expected.put(ifne,
@@ -377,15 +362,69 @@ public class NeverExecutedFilterTest extends FilterTestBase {
 	}
 
 	/**
-	 * AND compound condition, dead else-block: all conditionals that jump to
-	 * the else label are found and suppressed:
+	 * OR compound condition, live then-block, dead else-block:
+	 *
+	 * <pre>
+	 * if (a || b) {
+	 * 	doSomething();
+	 * } else {
+	 * 	jacocoNeverExecuted();
+	 * 	neverReturns();
+	 * }
+	 * </pre>
+	 *
+	 * The dead branch into the else is IFEQ branch 1 (jump to else when b is
+	 * false); live is branch 0 (fall-through to then when b is true).
+	 */
+	@Test
+	public void should_suppress_branch_for_or_with_live_then_and_dead_else() {
+		final MethodNode m = new MethodNode(InstrSupport.ASM_API_VERSION, 0,
+				"example", "(ZZ)V", null, null);
+
+		m.visitVarInsn(Opcodes.ILOAD, 1);
+		final Label thenLabel = new Label();
+		m.visitJumpInsn(Opcodes.IFNE, thenLabel);
+		final AbstractInsnNode ifne = m.instructions.getLast();
+
+		m.visitVarInsn(Opcodes.ILOAD, 2);
+		final Label elseLabel = new Label();
+		m.visitJumpInsn(Opcodes.IFEQ, elseLabel);
+		final AbstractInsnNode ifeq = m.instructions.getLast();
+
+		m.visitLabel(thenLabel);
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "doSomething", "()V",
+				false);
+		final Label endLabel = new Label();
+		m.visitJumpInsn(Opcodes.GOTO, endLabel);
+
+		m.visitLabel(elseLabel);
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Bar", MARKER, "()V", false);
+		final AbstractInsnNode marker = m.instructions.getLast();
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "neverReturns", "()V",
+				false);
+		final AbstractInsnNode neverReturns = m.instructions.getLast();
+
+		m.visitLabel(endLabel);
+		m.visitInsn(Opcodes.RETURN);
+
+		filter.filter(m, context, output);
+
+		assertIgnored(m, new Range(marker, neverReturns));
+		// Only IFEQ is replaced: dead branch 1 (jump to else) removed, live
+		// branch 0 (fall-through to then) kept. IFNE is not touched.
+		assertReplacedBranches(m, ifeq,
+				Collections.singletonList(new Replacement(0, ifeq, 0)));
+	}
+
+	/**
+	 * AND compound condition, dead else-block:
 	 *
 	 * <pre>
 	 * if (a && b) {
 	 * 	doSomething();
 	 * } else {
-	 * 	neverReturns();
 	 * 	jacocoNeverExecuted();
+	 * 	neverReturns();
 	 * }
 	 * </pre>
 	 */
@@ -409,17 +448,18 @@ public class NeverExecutedFilterTest extends FilterTestBase {
 		m.visitJumpInsn(Opcodes.GOTO, endLabel);
 
 		m.visitLabel(elseLabel);
-		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "neverReturns", "()V",
-				false);
 		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Bar", MARKER, "()V", false);
 		final AbstractInsnNode marker = m.instructions.getLast();
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "neverReturns", "()V",
+				false);
+		final AbstractInsnNode neverReturns = m.instructions.getLast();
 
 		m.visitLabel(endLabel);
 		m.visitInsn(Opcodes.RETURN);
 
 		filter.filter(m, context, output);
 
-		assertIgnored(m, new Range(marker, marker));
+		assertIgnored(m, new Range(marker, neverReturns));
 		final Map<AbstractInsnNode, List<Replacement>> expected = new HashMap<AbstractInsnNode, List<Replacement>>();
 		// both IFEQs: dead = branch 1 (jump to else), live = branch 0
 		expected.put(ifeq1,
@@ -427,6 +467,88 @@ public class NeverExecutedFilterTest extends FilterTestBase {
 		expected.put(ifeq2,
 				Collections.singletonList(new Replacement(0, ifeq2, 0)));
 		assertReplacedBranches(m, expected);
+	}
+
+	/**
+	 * AND compound condition, dead then-block; first condition always false so
+	 * second is never evaluated. Phase 1 stops immediately at the second IFEQ
+	 * (which falls through to the dead then-block); the fallback applies that
+	 * IFEQ's fall-through branch as dead. The first IFEQ is not touched.
+	 *
+	 * <pre>
+	 * if (f() && t()) {
+	 * 	jacocoNeverExecuted();
+	 * 	ex();
+	 * }
+	 * </pre>
+	 */
+	@Test
+	public void should_suppress_second_branch_for_and_dead_then_ft() {
+		final MethodNode m = new MethodNode(InstrSupport.ASM_API_VERSION, 0,
+				"example", "(ZZ)V", null, null);
+
+		m.visitVarInsn(Opcodes.ILOAD, 1);
+		final Label afterLabel = new Label();
+		m.visitJumpInsn(Opcodes.IFEQ, afterLabel);
+		// ifeq1 not captured — not expected to be replaced
+
+		m.visitVarInsn(Opcodes.ILOAD, 2);
+		m.visitJumpInsn(Opcodes.IFEQ, afterLabel);
+		final AbstractInsnNode ifeq2 = m.instructions.getLast();
+
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Bar", MARKER, "()V", false);
+		final AbstractInsnNode marker = m.instructions.getLast();
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "ex", "()V", false);
+		final AbstractInsnNode ex = m.instructions.getLast();
+
+		m.visitLabel(afterLabel);
+		m.visitInsn(Opcodes.RETURN);
+
+		filter.filter(m, context, output);
+
+		assertIgnored(m, new Range(marker, ex));
+		// ifeq2 fall-through (branch 0) is dead; jump (branch 1) is live
+		assertReplacedBranches(m, ifeq2,
+				Collections.singletonList(new Replacement(0, ifeq2, 1)));
+	}
+
+	/**
+	 * AND compound condition, dead then-block; first condition always true so
+	 * second is always evaluated and always false.
+	 *
+	 * <pre>
+	 * if (t() && f()) {
+	 * 	jacocoNeverExecuted();
+	 * 	ex();
+	 * }
+	 * </pre>
+	 */
+	@Test
+	public void should_suppress_second_branch_for_and_dead_then_tf() {
+		final MethodNode m = new MethodNode(InstrSupport.ASM_API_VERSION, 0,
+				"example", "(ZZ)V", null, null);
+
+		m.visitVarInsn(Opcodes.ILOAD, 1);
+		final Label afterLabel = new Label();
+		m.visitJumpInsn(Opcodes.IFEQ, afterLabel);
+
+		m.visitVarInsn(Opcodes.ILOAD, 2);
+		m.visitJumpInsn(Opcodes.IFEQ, afterLabel);
+		final AbstractInsnNode ifeq2 = m.instructions.getLast();
+
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Bar", MARKER, "()V", false);
+		final AbstractInsnNode marker = m.instructions.getLast();
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "ex", "()V", false);
+		final AbstractInsnNode ex = m.instructions.getLast();
+
+		m.visitLabel(afterLabel);
+		m.visitInsn(Opcodes.RETURN);
+
+		filter.filter(m, context, output);
+
+		assertIgnored(m, new Range(marker, ex));
+		assertReplacedBranches(m, ifeq2,
+				Collections.singletonList(new Replacement(0, ifeq2, 1)));
 	}
 
 	/**
@@ -438,13 +560,10 @@ public class NeverExecutedFilterTest extends FilterTestBase {
 	 * 	doSomething();
 	 * 	break;
 	 * default:
-	 * 	neverReturns();
 	 * 	jacocoNeverExecuted();
+	 * 	neverReturns();
 	 * }
 	 * </pre>
-	 *
-	 * The default branch is suppressed; the live case-1 branch is kept as a
-	 * single replacement branch (below the 2-branch threshold).
 	 */
 	@Test
 	public void should_suppress_default_branch_for_dead_switch_default() {
@@ -464,17 +583,18 @@ public class NeverExecutedFilterTest extends FilterTestBase {
 		m.visitJumpInsn(Opcodes.GOTO, endLabel);
 
 		m.visitLabel(defaultLabel);
-		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "neverReturns", "()V",
-				false);
 		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Bar", MARKER, "()V", false);
 		final AbstractInsnNode marker = m.instructions.getLast();
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "neverReturns", "()V",
+				false);
+		final AbstractInsnNode neverReturns = m.instructions.getLast();
 
 		m.visitLabel(endLabel);
 		m.visitInsn(Opcodes.RETURN);
 
 		filter.filter(m, context, output);
 
-		assertIgnored(m, new Range(marker, marker));
+		assertIgnored(m, new Range(marker, neverReturns));
 		// 1 replacement branch: covered if switchInsn.branch[1] (case 1) is
 		// covered (branch 0 = dflt is suppressed)
 		assertReplacedBranches(m, switchInsn,
@@ -487,17 +607,14 @@ public class NeverExecutedFilterTest extends FilterTestBase {
 	 * <pre>
 	 * switch (x) {
 	 * case 0:
-	 * 	neverReturns();
 	 * 	jacocoNeverExecuted();
+	 * 	neverReturns();
 	 * 	break;
 	 * case 1:
 	 * 	doSomething();
 	 * 	break;
 	 * }
 	 * </pre>
-	 *
-	 * Case 0 is suppressed; the live default and case-1 branches are kept as
-	 * two replacement branches.
 	 */
 	@Test
 	public void should_suppress_case_branch_for_dead_switch_case() {
@@ -512,10 +629,10 @@ public class NeverExecutedFilterTest extends FilterTestBase {
 		final AbstractInsnNode switchInsn = m.instructions.getLast();
 
 		m.visitLabel(case0Label);
-		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "neverReturns", "()V",
-				false);
 		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Bar", MARKER, "()V", false);
 		final AbstractInsnNode marker = m.instructions.getLast();
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "neverReturns", "()V",
+				false);
 		m.visitJumpInsn(Opcodes.GOTO, endLabel);
 		final AbstractInsnNode gotoInsn = m.instructions.getLast();
 
@@ -539,28 +656,77 @@ public class NeverExecutedFilterTest extends FilterTestBase {
 	}
 
 	/**
-	 * Switch with two dead non-default cases, each marked separately. Both dead
-	 * case labels must be suppressed in one combined replacement — the second
-	 * marker must not overwrite the first:
+	 * Switch with dead non-default case using LOOKUPSWITCH (sparse values):
 	 *
 	 * <pre>
 	 * switch (x) {
 	 * case 0:
-	 * 	neverReturns();
 	 * 	jacocoNeverExecuted();
+	 * 	neverReturns();
+	 * 	break;
+	 * case 100:
+	 * 	doSomething();
+	 * 	break;
+	 * }
+	 * </pre>
+	 */
+	@Test
+	public void should_suppress_case_branch_for_dead_lookupswitch_case() {
+		final MethodNode m = new MethodNode(InstrSupport.ASM_API_VERSION, 0,
+				"example", "(I)V", null, null);
+
+		m.visitVarInsn(Opcodes.ILOAD, 1);
+		final Label case0Label = new Label();
+		final Label case100Label = new Label();
+		final Label endLabel = new Label();
+		m.visitLookupSwitchInsn(endLabel, new int[] { 0, 100 },
+				new Label[] { case0Label, case100Label });
+		final AbstractInsnNode switchInsn = m.instructions.getLast();
+
+		m.visitLabel(case0Label);
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Bar", MARKER, "()V", false);
+		final AbstractInsnNode marker = m.instructions.getLast();
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "neverReturns", "()V",
+				false);
+		m.visitJumpInsn(Opcodes.GOTO, endLabel);
+		final AbstractInsnNode gotoInsn = m.instructions.getLast();
+
+		m.visitLabel(case100Label);
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "doSomething", "()V",
+				false);
+
+		m.visitLabel(endLabel);
+		m.visitInsn(Opcodes.RETURN);
+
+		filter.filter(m, context, output);
+
+		assertIgnored(m, new Range(marker, gotoInsn));
+		// dflt (branch 0) and case 100 (branch 2) live; case 0 (branch 1) dead
+		final Map<AbstractInsnNode, List<Replacement>> expected = new HashMap<AbstractInsnNode, List<Replacement>>();
+		expected.put(switchInsn,
+				java.util.Arrays.asList(new Replacement(0, switchInsn, 0),
+						new Replacement(1, switchInsn, 2)));
+		assertReplacedBranches(m, expected);
+	}
+
+	/**
+	 * Switch with two dead non-default cases, each marked separately:
+	 *
+	 * <pre>
+	 * switch (x) {
+	 * case 0:
+	 * 	jacocoNeverExecuted();
+	 * 	neverReturns();
 	 * 	break;
 	 * case 1:
 	 * 	doSomething();
 	 * 	break;
 	 * case 2:
-	 * 	neverReturns();
 	 * 	jacocoNeverExecuted();
+	 * 	neverReturns();
 	 * 	break;
 	 * }
 	 * </pre>
-	 *
-	 * Only case 1 and the implicit default are live; cases 0 and 2 are both
-	 * suppressed in a single combined {@code replaceBranches} call.
 	 */
 	@Test
 	public void should_suppress_multiple_dead_cases_in_same_switch() {
@@ -577,10 +743,10 @@ public class NeverExecutedFilterTest extends FilterTestBase {
 		final AbstractInsnNode switchInsn = m.instructions.getLast();
 
 		m.visitLabel(case0Label);
-		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "neverReturns", "()V",
-				false);
 		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Bar", MARKER, "()V", false);
 		final AbstractInsnNode marker0 = m.instructions.getLast();
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "neverReturns", "()V",
+				false);
 		m.visitJumpInsn(Opcodes.GOTO, endLabel);
 		final AbstractInsnNode goto0 = m.instructions.getLast();
 
@@ -590,10 +756,10 @@ public class NeverExecutedFilterTest extends FilterTestBase {
 		m.visitJumpInsn(Opcodes.GOTO, endLabel);
 
 		m.visitLabel(case2Label);
-		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "neverReturns", "()V",
-				false);
 		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Bar", MARKER, "()V", false);
 		final AbstractInsnNode marker2 = m.instructions.getLast();
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "neverReturns", "()V",
+				false);
 		m.visitJumpInsn(Opcodes.GOTO, endLabel);
 		final AbstractInsnNode goto2 = m.instructions.getLast();
 
@@ -602,7 +768,6 @@ public class NeverExecutedFilterTest extends FilterTestBase {
 
 		filter.filter(m, context, output);
 
-		// both dead blocks are ignored
 		assertIgnored(m, new Range(marker0, goto0), new Range(marker2, goto2));
 		// cases 0 (branch 1) and 2 (branch 3) suppressed; dflt (0) and case 1
 		// (branch 2) kept as replacement branches 0 and 1
@@ -612,16 +777,14 @@ public class NeverExecutedFilterTest extends FilterTestBase {
 	}
 
 	/**
-	 * Dead switch case with fall-through into a live case. The ignored range
-	 * must stop at the live case's label so that the live case's code is not
-	 * suppressed:
+	 * Dead switch case with fall-through into a live case:
 	 *
 	 * <pre>
 	 * switch (x) {
 	 * case 0:
-	 * 	neverReturns();
 	 * 	jacocoNeverExecuted();
-	 * 	// fall through — no break
+	 * 	neverReturns();
+	 * 	// no break — fall through
 	 * case 1:
 	 * 	doSomething(); // must NOT be ignored
 	 * 	break;
@@ -641,16 +804,16 @@ public class NeverExecutedFilterTest extends FilterTestBase {
 		final AbstractInsnNode switchInsn = m.instructions.getLast();
 
 		m.visitLabel(case0Label);
-		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "neverReturns", "()V",
-				false);
 		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Bar", MARKER, "()V", false);
 		final AbstractInsnNode marker = m.instructions.getLast();
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "neverReturns", "()V",
+				false);
+		final AbstractInsnNode neverReturns = m.instructions.getLast();
 		// no GOTO here — fall through to case1
 
 		m.visitLabel(case1Label);
 		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "doSomething", "()V",
 				false);
-		final AbstractInsnNode doSomething = m.instructions.getLast();
 		m.visitJumpInsn(Opcodes.GOTO, endLabel);
 
 		m.visitLabel(endLabel);
@@ -658,12 +821,47 @@ public class NeverExecutedFilterTest extends FilterTestBase {
 
 		filter.filter(m, context, output);
 
-		// only the marker itself is ignored; doSomething is NOT ignored
-		assertIgnored(m, new Range(marker, marker));
+		// marker and neverReturns are ignored; doSomething is NOT ignored
+		assertIgnored(m, new Range(marker, neverReturns));
 		// case 0 (branch 1) suppressed; dflt (0) and case 1 (branch 2) kept
 		assertReplacedBranches(m, switchInsn,
 				java.util.Arrays.asList(new Replacement(0, switchInsn, 0),
 						new Replacement(1, switchInsn, 2)));
+	}
+
+	/**
+	 * Misplaced marker: real code before it in the dead block. A warning is
+	 * issued and the marker is otherwise ignored entirely — no dead-code
+	 * suppression and no branch replacement.
+	 *
+	 * <pre>
+	 * if (bad) {
+	 * 	neverReturns(); // before marker — misplaced
+	 * 	jacocoNeverExecuted();
+	 * }
+	 * return;
+	 * </pre>
+	 */
+	@Test
+	public void should_do_nothing_when_marker_is_misplaced() {
+		final MethodNode m = new MethodNode(InstrSupport.ASM_API_VERSION, 0,
+				"example", "(Z)V", null, null);
+
+		m.visitVarInsn(Opcodes.ILOAD, 1);
+		final Label afterLabel = new Label();
+		m.visitJumpInsn(Opcodes.IFEQ, afterLabel);
+
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "neverReturns", "()V",
+				false);
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Bar", MARKER, "()V", false);
+
+		m.visitLabel(afterLabel);
+		m.visitInsn(Opcodes.RETURN);
+
+		filter.filter(m, context, output);
+
+		assertIgnored(m);
+		assertNoReplacedBranches();
 	}
 
 	/**
