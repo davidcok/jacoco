@@ -170,6 +170,14 @@ public class MethodAnalyzer extends MethodProbesVisitor {
 	}
 
 	@Override
+	public void visitMethodInsnWithProbe(final int opcode, final String owner,
+			final String name, final String descriptor,
+			final boolean isInterface, final int probeId) {
+		builder.addInstruction(currentNode);
+		builder.addProbe(probeId, 0);
+	}
+
+	@Override
 	public void visitTableSwitchInsnWithProbes(final int min, final int max,
 			final Label dflt, final Label[] labels, final IFrame frame) {
 		visitSwitchInsnWithProbes(dflt, labels);

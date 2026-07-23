@@ -150,6 +150,33 @@ public abstract class MethodProbesVisitor extends MethodVisitor {
 	}
 
 	/**
+	 * Visits a method invocation that never returns, such as
+	 * {@code System.exit()} or {@code Runtime.halt()}. A probe with the given
+	 * id is inserted before the invocation so that execution of the call is
+	 * recorded even though no post-call probe can fire.
+	 *
+	 * @param opcode
+	 *            the opcode of the instruction ({@code INVOKESTATIC} or
+	 *            {@code INVOKEVIRTUAL})
+	 * @param owner
+	 *            internal name of the method's owner class
+	 * @param name
+	 *            the method's name
+	 * @param descriptor
+	 *            the method's descriptor
+	 * @param isInterface
+	 *            whether the owner is an interface
+	 * @param probeId
+	 *            id of the probe
+	 * @see MethodVisitor#visitMethodInsn(int, String, String, String, boolean)
+	 */
+	@SuppressWarnings("unused")
+	public void visitMethodInsnWithProbe(final int opcode, final String owner,
+			final String name, final String descriptor,
+			final boolean isInterface, final int probeId) {
+	}
+
+	/**
 	 * This method can be overwritten to hook into the process of emitting the
 	 * instructions of this method as <code>visitX()</code> events.
 	 *

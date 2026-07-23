@@ -190,9 +190,26 @@ public final class LabelFlowAnalyzer extends MethodVisitor {
 	@Override
 	public void visitMethodInsn(final int opcode, final String owner,
 			final String name, final String desc, final boolean itf) {
-		successor = true;
+		if (isKnownTerminator(opcode, owner, name, desc)) {
+			successor = false;
+		} else {
+			successor = true;
+			markMethodInvocationLine();
+		}
 		first = false;
-		markMethodInvocationLine();
+	}
+
+	private static boolean isKnownTerminator(final int opcode,
+			final String owner, final String name, final String desc) {
+		if (opcode == Opcodes.INVOKESTATIC && "(I)V".equals(desc)
+				&& "exit".equals(name) && "java/lang/System".equals(owner)) {
+			return true;
+		}
+		if (opcode == Opcodes.INVOKEVIRTUAL && "(I)V".equals(desc)
+				&& "halt".equals(name) && "java/lang/Runtime".equals(owner)) {
+			return true;
+		}
+		return false;
 	}
 
 	@Override

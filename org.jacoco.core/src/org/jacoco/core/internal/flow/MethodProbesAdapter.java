@@ -113,6 +113,31 @@ public final class MethodProbesAdapter extends MethodVisitor {
 	}
 
 	@Override
+	public void visitMethodInsn(final int opcode, final String owner,
+			final String name, final String descriptor,
+			final boolean isInterface) {
+		if (isKnownTerminator(opcode, owner, name, descriptor)) {
+			probesVisitor.visitMethodInsnWithProbe(opcode, owner, name,
+					descriptor, isInterface, idGenerator.nextId());
+		} else {
+			super.visitMethodInsn(opcode, owner, name, descriptor, isInterface);
+		}
+	}
+
+	private static boolean isKnownTerminator(final int opcode,
+			final String owner, final String name, final String descriptor) {
+		if (opcode == Opcodes.INVOKESTATIC && "(I)V".equals(descriptor)
+				&& "exit".equals(name) && "java/lang/System".equals(owner)) {
+			return true;
+		}
+		if (opcode == Opcodes.INVOKEVIRTUAL && "(I)V".equals(descriptor)
+				&& "halt".equals(name) && "java/lang/Runtime".equals(owner)) {
+			return true;
+		}
+		return false;
+	}
+
+	@Override
 	public void visitJumpInsn(final int opcode, final Label label) {
 		if (LabelInfo.isMultiTarget(label)) {
 			probesVisitor.visitJumpInsnWithProbe(opcode, label,
