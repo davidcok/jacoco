@@ -79,6 +79,7 @@ public final class Filters {
 				new ExhaustiveSwitchFilter(), //
 				new RecordPatternFilter(), //
 				new AnnotationGeneratedFilter(), //
+				new KnownTerminatorReturnFilter(), //
 				new NeverExecutedFilter());
 	}
 

@@ -30,11 +30,11 @@ public class KnownTerminatorsTarget {
 	/** {@code System.exit(0)} — never called. */
 	private static void systemExitMethod() {
 		System.exit(0); // assertNotCovered()
-	}
+	} // assertEmpty()
 
 	/** {@code Runtime.getRuntime().halt(0)} — never called. */
 	private static void haltMethod() {
 		Runtime.getRuntime().halt(0); // assertNotCovered()
-	}
+	} // assertEmpty()
 
 }
