@@ -15,26 +15,40 @@ package org.jacoco.core.test.validation.java5.targets;
 import static org.jacoco.core.test.validation.targets.Stubs.nop;
 
 /**
- * Validates that calls to JVM-terminating methods ({@code System.exit} and
- * {@code Runtime.halt}) in never-called methods are reported as
- * {@code NOT_COVERED}. A pre-call probe is inserted before each such call so
- * that when the call IS executed it is reported as {@code FULLY_COVERED}; that
- * case is exercised separately via a subprocess test.
+ * Validates coverage of JVM-terminating method calls ({@code System.exit} and
+ * {@code Runtime.halt}). The implicit {@code return} at the closing brace of a
+ * method that ends with a known terminator is suppressed (shown as
+ * {@code EMPTY}). An explicit {@code return;} inside a branch is left as
+ * {@code NOT_COVERED}, because it is visible code the user wrote.
  */
 public class KnownTerminatorsTarget {
 
 	public static void main(String[] args) {
 		nop(); // assertFullyCovered()
+		withExplicitReturn(false);
 	}
 
-	/** {@code System.exit(0)} — never called. */
+	/** Implicit return (closing brace) after {@code System.exit} — EMPTY. */
 	private static void systemExitMethod() {
 		System.exit(0); // assertNotCovered()
 	} // assertEmpty()
 
-	/** {@code Runtime.getRuntime().halt(0)} — never called. */
+	/** Implicit return (closing brace) after {@code Runtime.halt} — EMPTY. */
 	private static void haltMethod() {
 		Runtime.getRuntime().halt(0); // assertNotCovered()
 	} // assertEmpty()
+
+	/**
+	 * Explicit {@code return;} inside an {@code if} block after
+	 * {@code System.exit}: must stay {@code NOT_COVERED}, not EMPTY, because it
+	 * is reachable from the non-exit path in different control flow.
+	 */
+	private static void withExplicitReturn(boolean b) {
+		if (b) { // assertFullyCovered(1, 1)
+			System.exit(0); // assertNotCovered()
+			return; // assertNotCovered()
+		}
+		nop(); // assertFullyCovered()
+	} // assertFullyCovered()
 
 }

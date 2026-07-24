@@ -12,38 +12,99 @@
  *******************************************************************************/
 package org.jacoco.core.internal.analysis.filter;
 
+import java.util.HashSet;
+import java.util.Set;
+
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.tree.AbstractInsnNode;
+import org.objectweb.asm.tree.JumpInsnNode;
+import org.objectweb.asm.tree.LookupSwitchInsnNode;
 import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
+import org.objectweb.asm.tree.TableSwitchInsnNode;
+import org.objectweb.asm.tree.TryCatchBlockNode;
 
 /**
- * Filters the {@code return} that immediately follows a call to a known JVM
- * terminator ({@code System.exit} or {@code Runtime.halt}). Because those calls
- * never return, the subsequent {@code return} is unreachable dead code that the
- * compiler emits for the closing brace of the method. This filter suppresses it
- * so that the closing brace is reported as {@code EMPTY} rather than
- * {@code NOT_COVERED}.
+ * Filters the implicit {@code return} (closing brace) that follows a call to a
+ * known JVM terminator ({@code System.exit} or {@code Runtime.halt}). Because
+ * those calls never return, the compiler-generated {@code return} at the end of
+ * such a method is unreachable dead code. This filter suppresses it so the
+ * closing brace is reported as {@code EMPTY} rather than {@code NOT_COVERED}.
  *
  * <p>
- * Only the {@code return} that is the very next executable instruction after
- * the terminator call is suppressed. Any other instructions between the
- * terminator and the {@code return} are left as {@code NOT_COVERED}, since they
- * represent code that can never execute and should be visible to the user.
+ * Two conditions must hold for the suppression to apply:
+ * <ol>
+ * <li>The {@code return} is the very next executable instruction after the
+ * terminator, with no jump-target label between them (which would indicate the
+ * {@code return} is reachable from a non-terminator path).</li>
+ * <li>The {@code return} is the last instruction in the method — nothing
+ * follows it. This distinguishes the implicit closing-brace {@code return} from
+ * an explicit {@code return;} statement inside a branch, which is followed by
+ * the remainder of the method.</li>
+ * </ol>
+ * Any instructions that do not satisfy both conditions are left as
+ * {@code NOT_COVERED}, since they represent code the user wrote that can never
+ * execute.
  */
 class KnownTerminatorReturnFilter implements IFilter {
 
 	public void filter(final MethodNode methodNode,
 			final IFilterContext context, final IFilterOutput output) {
+		final Set<AbstractInsnNode> barriers = collectBarriers(methodNode);
 		for (AbstractInsnNode insn = methodNode.instructions
 				.getFirst(); insn != null; insn = insn.getNext()) {
 			if (isKnownTerminator(insn)) {
-				final AbstractInsnNode next = nextExecutable(insn);
-				if (next != null && isReturn(next.getOpcode())) {
+				final AbstractInsnNode next = nextExecutable(insn, barriers);
+				if (next != null && isReturn(next.getOpcode())
+						&& nextExecutable(next, barriers) == null) {
 					output.ignore(next, next);
 				}
 			}
 		}
+	}
+
+	private static Set<AbstractInsnNode> collectBarriers(
+			final MethodNode methodNode) {
+		final Set<AbstractInsnNode> barriers = new HashSet<AbstractInsnNode>();
+		for (AbstractInsnNode insn = methodNode.instructions
+				.getFirst(); insn != null; insn = insn.getNext()) {
+			if (insn instanceof JumpInsnNode) {
+				barriers.add(((JumpInsnNode) insn).label);
+			} else if (insn instanceof TableSwitchInsnNode) {
+				final TableSwitchInsnNode sw = (TableSwitchInsnNode) insn;
+				barriers.add(sw.dflt);
+				barriers.addAll(sw.labels);
+			} else if (insn instanceof LookupSwitchInsnNode) {
+				final LookupSwitchInsnNode sw = (LookupSwitchInsnNode) insn;
+				barriers.add(sw.dflt);
+				barriers.addAll(sw.labels);
+			}
+		}
+		for (final TryCatchBlockNode tcb : methodNode.tryCatchBlocks) {
+			barriers.add(tcb.start);
+			barriers.add(tcb.handler);
+		}
+		return barriers;
+	}
+
+	/**
+	 * Returns the next node that is either a real instruction or a jump-target
+	 * label (a barrier). Returns {@code null} if the end of the instruction
+	 * list is reached with no such node.
+	 */
+	private static AbstractInsnNode nextExecutable(AbstractInsnNode insn,
+			final Set<AbstractInsnNode> barriers) {
+		for (insn = insn.getNext(); insn != null; insn = insn.getNext()) {
+			final int type = insn.getType();
+			if (type != AbstractInsnNode.LABEL && type != AbstractInsnNode.LINE
+					&& type != AbstractInsnNode.FRAME) {
+				return insn;
+			}
+			if (type == AbstractInsnNode.LABEL && barriers.contains(insn)) {
+				return insn;
+			}
+		}
+		return null;
 	}
 
 	private static boolean isKnownTerminator(final AbstractInsnNode insn) {
@@ -62,20 +123,6 @@ class KnownTerminatorReturnFilter implements IFilter {
 			return true;
 		}
 		return false;
-	}
-
-	private static AbstractInsnNode nextExecutable(AbstractInsnNode insn) {
-		insn = insn.getNext();
-		while (insn != null && !isExecutable(insn)) {
-			insn = insn.getNext();
-		}
-		return insn;
-	}
-
-	private static boolean isExecutable(final AbstractInsnNode insn) {
-		return insn.getType() != AbstractInsnNode.LABEL
-				&& insn.getType() != AbstractInsnNode.LINE
-				&& insn.getType() != AbstractInsnNode.FRAME;
 	}
 
 	private static boolean isReturn(final int opcode) {
