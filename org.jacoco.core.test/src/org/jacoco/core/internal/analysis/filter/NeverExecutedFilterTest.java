@@ -867,9 +867,9 @@ public class NeverExecutedFilterTest extends FilterTestBase {
 	/**
 	 * Marker is first in a catch block that catches multiple exception types
 	 * (multi-catch). In bytecode, each alternative type produces a separate
-	 * {@code TryCatchBlockNode} entry pointing to the same handler label, but the
-	 * handler itself still has a single ASTORE. The filter must recognise the
-	 * handler label regardless of which entry it finds first.
+	 * {@code TryCatchBlockNode} entry pointing to the same handler label, but
+	 * the handler itself still has a single ASTORE. The filter must recognise
+	 * the handler label regardless of which entry it finds first.
 	 *
 	 * <pre>
 	 * try {

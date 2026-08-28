@@ -18,8 +18,11 @@ import static org.jacoco.core.test.validation.targets.Stubs.nop;
  * Validates coverage of JVM-terminating method calls ({@code System.exit} and
  * {@code Runtime.halt}). The implicit {@code return} at the closing brace of a
  * method that ends with a known terminator is suppressed (shown as
- * {@code EMPTY}). An explicit {@code return;} inside a branch is left as
- * {@code NOT_COVERED}, because it is visible code the user wrote.
+ * {@code EMPTY}), as is a straight-line "construct an exception and throw it"
+ * tail with nothing reachable after it (the shape produced by inlining Kotlin's
+ * {@code kotlin.system.exitProcess} at its call site). An explicit
+ * {@code return;} inside a branch is left as {@code NOT_COVERED}, because it is
+ * visible code the user wrote.
  */
 public class KnownTerminatorsTarget {
 
@@ -37,6 +40,19 @@ public class KnownTerminatorsTarget {
 	private static void haltMethod() {
 		Runtime.getRuntime().halt(0); // assertNotCovered()
 	} // assertEmpty()
+
+	/**
+	 * A straight-line "construct an exception and throw it" tail after a
+	 * terminator, with nothing reachable after it — the shape
+	 * {@code kotlin.system.exitProcess} (an {@code inline} function whose body
+	 * is exactly {@code System.exit(status); throw RuntimeException(...)})
+	 * leaves behind once spliced into its caller. The entire throw sequence
+	 * must be EMPTY, not NOT_COVERED, same as the implicit-return case above.
+	 */
+	private static void systemExitThenThrow() {
+		System.exit(0); // assertNotCovered()
+		throw new RuntimeException("unreachable"); // assertEmpty()
+	}
 
 	/**
 	 * Explicit {@code return;} inside an {@code if} block after
