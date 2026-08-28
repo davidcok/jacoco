@@ -41,7 +41,11 @@ import org.objectweb.asm.tree.TryCatchBlockNode;
  * spliced directly into the caller at the call site, so it appears here as
  * ordinary (if unreachable) bytecode, not a separate method call. The entire
  * dead run, from the first instruction after the terminator through the
- * {@code athrow}, is suppressed the same way.</li>
+ * {@code athrow}, is suppressed the same way -- including the {@code athrow}'s
+ * own inherent branch (exit-via-exception), which {@link IFilterOutput#ignore}
+ * alone doesn't touch: it's redefined ({@link IFilterOutput#replaceBranches})
+ * to mirror the terminator call's own always-covered-when-reached branch,
+ * rather than being left as a branch that can never be observed covered.</li>
  * </ol>
  * Two conditions must hold for either suppression to apply:
  * <ol>
@@ -80,6 +84,24 @@ class KnownTerminatorReturnFilter implements IFilter {
 						barriers);
 				if (throwEnd != null) {
 					output.ignore(next, throwEnd);
+					// ignore() only removes the dead instructions themselves
+					// from counting -- it doesn't touch a separate, spurious
+					// branch that lands on the TERMINATOR CALL itself: the
+					// known-terminator pre-call probe (elsewhere in this
+					// fork) gives it one real branch (was the probe hit --
+					// always yes, once reached), but visiting that call
+					// doesn't suppress the normal "wire to next instruction"
+					// bookkeeping, so building the following (now-dead)
+					// instruction adds a SECOND branch to the SAME call,
+					// whose target can never be marked executed (the JVM is
+					// already gone by then) -- an always-missed branch no
+					// matter what. Collapse the terminator call's branch set
+					// down to just its own original branch 0 (the pre-call
+					// probe, which does reflect real reachability), dropping
+					// the spurious second one entirely.
+					final Replacements replacements = new Replacements();
+					replacements.add(insn, insn, 0);
+					output.replaceBranches(insn, replacements);
 				}
 			}
 		}
