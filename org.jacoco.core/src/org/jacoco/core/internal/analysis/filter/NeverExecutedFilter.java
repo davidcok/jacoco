@@ -30,6 +30,7 @@ import org.objectweb.asm.tree.LookupSwitchInsnNode;
 import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
 import org.objectweb.asm.tree.TableSwitchInsnNode;
+import org.objectweb.asm.tree.TryCatchBlockNode;
 
 /**
  * Filters coverage for blocks intentionally marked as unreachable dead code.
@@ -128,6 +129,7 @@ final class NeverExecutedFilter implements IFilter {
 		final List<LabelNode> candidateLabels = new ArrayList<LabelNode>();
 		AbstractInsnNode blockEndLabel = null;
 		AbstractInsnNode backwardConditional = null;
+		AbstractInsnNode catchEntryInsn = null;
 
 		AbstractInsnNode scan = marker.getPrevious();
 		while (scan != null) {
@@ -151,6 +153,19 @@ final class NeverExecutedFilter implements IFilter {
 			if (op == Opcodes.GOTO) {
 				blockEndLabel = ((JumpInsnNode) scan).label;
 				break;
+			}
+			// Catch-block entry: the compiler stores the exception as the first
+			// real instruction in every handler. If a handler label precedes
+			// this ASTORE/POP the marker is the first user statement in a
+			// catch block, not a misplacement.
+			if (op == Opcodes.ASTORE || op == Opcodes.POP) {
+				final LabelNode handlerLabel = findHandlerLabelBefore(scan,
+						methodNode);
+				if (handlerLabel != null) {
+					catchEntryInsn = scan;
+					blockEndLabel = findCatchBlockEndLabel(handlerLabel);
+					break;
+				}
 			}
 			switch (op) {
 			case Opcodes.TABLESWITCH:
@@ -239,7 +254,13 @@ final class NeverExecutedFilter implements IFilter {
 			}
 		}
 
-		// Phase 4: ignore dead code from the marker to the end of the block.
+		// Phase 4: ignore dead code from the start of the dead block to its
+		// end. For catch blocks the dead block starts at the ASTORE (the
+		// "catch" line itself); for all other dead blocks it starts at the
+		// marker call.
+		final AbstractInsnNode ignoreFrom = (catchEntryInsn != null)
+				? catchEntryInsn
+				: marker;
 		final boolean hasSwitchInfo = !branchInfos.isEmpty()
 				&& branchInfos.get(0).deadCaseLabel != null;
 		final AbstractInsnNode blockEnd;
@@ -251,7 +272,11 @@ final class NeverExecutedFilter implements IFilter {
 			blockEnd = findSwitchCaseEnd(marker, branchInfos.get(0).branch,
 					blockEndLabel);
 		} else if (blockEndLabel != null) {
-			blockEnd = findBlockEnd(marker, blockEndLabel);
+			blockEnd = findBlockEnd(ignoreFrom, blockEndLabel);
+		} else if (catchEntryInsn != null) {
+			// Catch block where the try body itself throws or returns — no
+			// GOTO precedes the handler, so walk forward to the terminal.
+			blockEnd = findTerminal(catchEntryInsn);
 		} else {
 			LOG.warning(context.getSourceFileName() + ":" + markerLine(marker)
 					+ ": " + MARKER_NAME
@@ -260,8 +285,57 @@ final class NeverExecutedFilter implements IFilter {
 			blockEnd = findTerminal(marker);
 		}
 		if (blockEnd != null) {
-			output.ignore(marker, blockEnd);
+			output.ignore(ignoreFrom, blockEnd);
 		}
+	}
+
+	/**
+	 * Walks backward from {@code insn} through FRAME, LINE, and LABEL nodes.
+	 * Returns the first LABEL that is a {@code TryCatchBlockNode} handler, or
+	 * {@code null} if a real instruction is reached first.
+	 */
+	private static LabelNode findHandlerLabelBefore(final AbstractInsnNode insn,
+			final MethodNode methodNode) {
+		AbstractInsnNode n = insn.getPrevious();
+		while (n != null) {
+			final int type = n.getType();
+			if (type == AbstractInsnNode.LABEL) {
+				final LabelNode candidate = (LabelNode) n;
+				for (final TryCatchBlockNode tcb : methodNode.tryCatchBlocks) {
+					if (tcb.handler == candidate) {
+						return candidate;
+					}
+				}
+			} else if (type != AbstractInsnNode.FRAME
+					&& type != AbstractInsnNode.LINE) {
+				break;
+			}
+			n = n.getPrevious();
+		}
+		return null;
+	}
+
+	/**
+	 * Returns the GOTO target that skips over the catch block — i.e., the label
+	 * that follows the entire try-catch statement. Walks backward from
+	 * {@code handlerLabel} through pseudo-nodes to find the preceding GOTO; if
+	 * no GOTO is found (try body throws or returns) returns {@code null}.
+	 */
+	private static AbstractInsnNode findCatchBlockEndLabel(
+			final LabelNode handlerLabel) {
+		AbstractInsnNode n = handlerLabel.getPrevious();
+		while (n != null) {
+			final int type = n.getType();
+			if (type != AbstractInsnNode.FRAME && type != AbstractInsnNode.LINE
+					&& type != AbstractInsnNode.LABEL) {
+				if (n.getOpcode() == Opcodes.GOTO) {
+					return ((JumpInsnNode) n).label;
+				}
+				return null;
+			}
+			n = n.getPrevious();
+		}
+		return null;
 	}
 
 	private static boolean isConditionalBranch(final int opcode) {

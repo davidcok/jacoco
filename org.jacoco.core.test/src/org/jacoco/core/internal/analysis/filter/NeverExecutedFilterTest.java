@@ -865,6 +865,60 @@ public class NeverExecutedFilterTest extends FilterTestBase {
 	}
 
 	/**
+	 * Marker is first in a catch block that catches multiple exception types
+	 * (multi-catch). In bytecode, each alternative type produces a separate
+	 * {@code TryCatchBlockNode} entry pointing to the same handler label, but the
+	 * handler itself still has a single ASTORE. The filter must recognise the
+	 * handler label regardless of which entry it finds first.
+	 *
+	 * <pre>
+	 * try {
+	 * 	normalMethod();
+	 * } catch (RuntimeException | Error e) {
+	 * 	jacocoNeverExecuted();
+	 * 	neverReturns();
+	 * }
+	 * </pre>
+	 */
+	@Test
+	public void should_suppress_multi_catch_block_from_astore_to_end() {
+		final MethodNode m = new MethodNode(InstrSupport.ASM_API_VERSION, 0,
+				"example", "()V", null, null);
+
+		final Label tryStart = new Label();
+		final Label tryEnd = new Label();
+		final Label handler = new Label();
+		final Label afterCatch = new Label();
+
+		m.visitTryCatchBlock(tryStart, tryEnd, handler,
+				"java/lang/RuntimeException");
+		m.visitTryCatchBlock(tryStart, tryEnd, handler, "java/lang/Error");
+
+		m.visitLabel(tryStart);
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "normalMethod", "()V",
+				false);
+		m.visitLabel(tryEnd);
+		m.visitJumpInsn(Opcodes.GOTO, afterCatch);
+
+		m.visitLabel(handler);
+		m.visitVarInsn(Opcodes.ASTORE, 1);
+		final AbstractInsnNode astore = m.instructions.getLast();
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Bar", MARKER, "()V", false);
+		final AbstractInsnNode marker = m.instructions.getLast();
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "neverReturns", "()V",
+				false);
+		final AbstractInsnNode neverReturns = m.instructions.getLast();
+
+		m.visitLabel(afterCatch);
+		m.visitInsn(Opcodes.RETURN);
+
+		filter.filter(m, context, output);
+
+		assertIgnored(m, new Range(astore, neverReturns));
+		assertNoReplacedBranches();
+	}
+
+	/**
 	 * A regular method with no marker call is not filtered at all.
 	 */
 	@Test
@@ -877,6 +931,58 @@ public class NeverExecutedFilterTest extends FilterTestBase {
 		filter.filter(m, context, output);
 
 		assertIgnored(m);
+		assertNoReplacedBranches();
+	}
+
+	/**
+	 * Marker is first in a catch block whose try body never throws. The
+	 * implicit exception store (ASTORE, i.e., the {@code catch} line) through
+	 * the end of the catch body should be suppressed. No branch replacement
+	 * occurs because catch-block entry is controlled by the exception table,
+	 * not a conditional jump.
+	 *
+	 * <pre>
+	 * try {
+	 * 	normalMethod();
+	 * } catch (Throwable e) {
+	 * 	jacocoNeverExecuted();
+	 * 	neverReturns();
+	 * }
+	 * </pre>
+	 */
+	@Test
+	public void should_suppress_catch_block_from_astore_to_end() {
+		final MethodNode m = new MethodNode(InstrSupport.ASM_API_VERSION, 0,
+				"example", "()V", null, null);
+
+		final Label tryStart = new Label();
+		final Label tryEnd = new Label();
+		final Label handler = new Label();
+		final Label afterCatch = new Label();
+
+		m.visitTryCatchBlock(tryStart, tryEnd, handler, "java/lang/Throwable");
+
+		m.visitLabel(tryStart);
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "normalMethod", "()V",
+				false);
+		m.visitLabel(tryEnd);
+		m.visitJumpInsn(Opcodes.GOTO, afterCatch);
+
+		m.visitLabel(handler);
+		m.visitVarInsn(Opcodes.ASTORE, 1);
+		final AbstractInsnNode astore = m.instructions.getLast();
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Bar", MARKER, "()V", false);
+		final AbstractInsnNode marker = m.instructions.getLast();
+		m.visitMethodInsn(Opcodes.INVOKESTATIC, "Foo", "neverReturns", "()V",
+				false);
+		final AbstractInsnNode neverReturns = m.instructions.getLast();
+
+		m.visitLabel(afterCatch);
+		m.visitInsn(Opcodes.RETURN);
+
+		filter.filter(m, context, output);
+
+		assertIgnored(m, new Range(astore, neverReturns));
 		assertNoReplacedBranches();
 	}
 

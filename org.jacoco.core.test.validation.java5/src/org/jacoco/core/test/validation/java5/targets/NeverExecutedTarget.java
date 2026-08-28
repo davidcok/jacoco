@@ -51,6 +51,8 @@ public class NeverExecutedTarget {
 		deadLoopBody();
 		markerAtMethodStart();
 		markerMisplaced();
+		deadCatchBlock();
+		deadMultiCatchBlock();
 	}
 
 	/**
@@ -305,6 +307,35 @@ public class NeverExecutedTarget {
 	private static void markerAtMethodStart() {
 		jacocoNeverExecuted(); // assertEmpty()
 		nop(); // assertEmpty()
+	}
+
+	/**
+	 * Catch block whose body is marked as dead code. {@code nop()} in the try
+	 * block never throws, so the catch body never runs. Both the implicit
+	 * exception store (the {@code catch} line) and the entire catch body are
+	 * suppressed as EMPTY.
+	 */
+	private static void deadCatchBlock() {
+		try {
+			nop(); // assertFullyCovered()
+		} catch (Throwable e) { // assertEmpty()
+			jacocoNeverExecuted(); // assertEmpty()
+			ex(); // assertEmpty()
+		}
+	}
+
+	/**
+	 * Catch block with multiple exception types (multi-catch) whose try body
+	 * never throws. The filter must suppress from the implicit exception store
+	 * through the end of the catch body, the same as a single-type catch.
+	 */
+	private static void deadMultiCatchBlock() {
+		try {
+			nop(); // assertFullyCovered()
+		} catch (RuntimeException | Error e) { // assertEmpty()
+			jacocoNeverExecuted(); // assertEmpty()
+			ex(); // assertEmpty()
+		}
 	}
 
 	/**
