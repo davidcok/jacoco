@@ -42,8 +42,10 @@ the build needs.
     make build
 
 `make build` runs `mvnw clean verify` in `org.jacoco.build`, which compiles everything and runs
-the full test suite, including the validation tests for the filters above. To
-skip the tests: `cd org.jacoco.build; ../mvnw clean verify -DskipTests`.
+the full test suite, including the validation tests for the filters above. It skips the
+`org.jacoco.benchmarks` module: its JOL memory test attaches the HotSpot Serviceability Agent to
+its parent JVM, which crashes macOS Terminal.app. To skip the tests:
+`cd org.jacoco.build; ../mvnw clean verify -DskipTests`.
 
 The jars you need afterwards:
 

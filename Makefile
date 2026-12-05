@@ -5,8 +5,10 @@ M2      := $(HOME)/.m2/repository
 SMTLIB  := $(HOME)/projects/jSMTLIB/SMTTests/jacoco/lib
 OPENJML := $(HOME)/projects/OpenJML21/OpenJML/OpenJMLTest/jacoco/lib
 
+## Skips org.jacoco.benchmarks: its JOL test attaches the HotSpot agent to its parent JVM,
+## which crashes macOS Terminal.app (and everything running in it).
 build:
-	cd org.jacoco.build; ../mvnw clean verify
+	cd org.jacoco.build; ../mvnw clean verify -pl '!:org.jacoco.benchmarks'
 
 ## Copies one build's agent and CLI into each project, together with that same build's
 ## org.jacoco.core and the ASM jars it needs. Tools that analyze the agent's .exec files
