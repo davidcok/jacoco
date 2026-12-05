@@ -1,8 +1,8 @@
 JaCoCo with coverage-suppression filters
 ========================================
 
-This is a fork of [JaCoCo](https://github.com/jacoco/jacoco) (0.8.16-SNAPSHOT, on top of upstream
-`master` after 0.8.15). It changes only how coverage is counted and reported, so that code which
+This is a fork of [JaCoCo](https://github.com/jacoco/jacoco), version 0.8.16-DRC: upstream release
+0.8.16 plus the changes below. It changes only how coverage is counted and reported, so that code which
 can't run in a correct program doesn't show up as missed. The agent's `.exec` file format, the
 command-line interface and the reports are unchanged. It measures the test coverage of
 [OpenJML](https://github.com/OpenJML/OpenJML) and [jSMTLIB](https://github.com/smtlib/jSMTLIB), and

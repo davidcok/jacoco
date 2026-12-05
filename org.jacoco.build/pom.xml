@@ -15,7 +15,7 @@
 
   <groupId>org.jacoco</groupId>
   <artifactId>org.jacoco.build</artifactId>
-  <version>0.8.16</version>
+  <version>0.8.16-DRC</version>
   <packaging>pom</packaging>
 
   <name>JaCoCo</name>
@@ -705,6 +705,11 @@
                 project.getProperties().setProperty("buildQualifier", qualifier);
 
                 qualifiedVersion = unqualifiedVersion + "." + qualifier;
+                // Fork: keep a release qualifier (e.g. DRC) so the runtime version tells this build from stock JaCoCo.
+                mavenQualifier = project.getProperties().get("parsedVersion.qualifier");
+                if (mavenQualifier != null && !mavenQualifier.equals("") && !mavenQualifier.equals("SNAPSHOT")) {
+                  qualifiedVersion = qualifiedVersion + "-" + mavenQualifier;
+                }
                 project.getProperties().setProperty("qualified.bundle.version", qualifiedVersion);
 
                 buildDate = qualifier.substring(0, 4) + "/" + qualifier.substring(4, 6) + "/" + qualifier.substring(6, 8);
