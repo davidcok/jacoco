@@ -36,9 +36,11 @@ import org.objectweb.asm.tree.TryCatchBlockNode;
  * Filters coverage for blocks intentionally marked as unreachable dead code.
  *
  * <p>
- * When a call that never returns is immediately followed by a call to a public
- * static no-arg void method named {@code jacocoNeverExecuted} (in any class),
- * this filter performs three actions:
+ * The marker is a call to a public static no-arg void method named
+ * {@code jacocoNeverExecuted} (in any class), placed as the first statement of
+ * a block that a correct program never runs: the body of an {@code if} or
+ * {@code else}, a {@code switch} case, a loop body or a {@code catch} block.
+ * This filter performs three actions:
  * <ol>
  * <li><b>Body suppression:</b> ignores the body of any method named
  * {@code jacocoNeverExecuted} itself, since it is designed never to be
@@ -55,12 +57,19 @@ import org.objectweb.asm.tree.TryCatchBlockNode;
  * </ol>
  *
  * <p>
+ * A marker that is not the first statement of its block is ignored, with a
+ * warning giving its file and line. A marker with no enclosing conditional
+ * block is accepted with a warning, and the code from it to the next return
+ * or throw instruction is ignored.
+ *
+ * <p>
  * Typical usage:
  *
  * <pre>
  * if (unexpectedCondition) {
- * 	helper.reportAndThrow(msg); // never returns
- * 	jacocoNeverExecuted(); // suppresses dead code from here onward
+ * 	Utils.jacocoNeverExecuted(); // the rest of this block is dead code
+ * 	log.error(msg);
+ * 	return;
  * }
  * </pre>
  */
