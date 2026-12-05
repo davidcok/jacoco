@@ -9,7 +9,7 @@ command-line interface and the reports are unchanged. It measures the test cover
 [coverage-analyzer](https://github.com/davidcok/coverage-analyzer) analyzes its data.
 
 The work is on the branch `coverage-suppression-filters` (this repository's default branch);
-`master` tracks upstream.
+`master` is an unmodified (older) copy of upstream's `master`.
 
 ## What is different from stock JaCoCo
 
@@ -105,7 +105,7 @@ are examples.
 
 ## Keeping up with upstream
 
-`master` is upstream's code. To move the fork onto a newer upstream:
+To move the fork onto a newer upstream:
 
     git remote add upstream https://github.com/jacoco/jacoco.git   # once
     git fetch upstream
