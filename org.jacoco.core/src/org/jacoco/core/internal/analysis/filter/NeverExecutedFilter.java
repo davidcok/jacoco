@@ -59,8 +59,8 @@ import org.objectweb.asm.tree.TryCatchBlockNode;
  * <p>
  * A marker that is not the first statement of its block is ignored, with a
  * warning giving its file and line. A marker with no enclosing conditional
- * block is accepted with a warning, and the code from it to the next return
- * or throw instruction is ignored.
+ * block is accepted with a warning, and the code from it to the next return or
+ * throw instruction is ignored.
  *
  * <p>
  * Typical usage:
